@@ -1,0 +1,5 @@
+.git
+*.md
+!opencode.md
+.env
+docker-compose.yml

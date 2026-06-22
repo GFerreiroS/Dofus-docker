@@ -1,0 +1,44 @@
+services:
+  dofus:
+    build: .
+    container_name: dofus
+    ports:
+      - "${VNC_PORT:-8080}:${VNC_PORT:-8080}"
+      - "${MONITOR_PORT:-5000}:${MONITOR_PORT:-5000}"
+      - "${AUDIO_PORT:-3000}:${AUDIO_PORT:-3000}"
+    environment:
+      - RESOLUTION=${RESOLUTION:-1920x1080}
+      - DISPLAY_NUM=${DISPLAY_NUM:-1}
+      - VNC_PASSWORD=${VNC_PASSWORD:-dofus123}
+      - VNC_PORT=${VNC_PORT:-8080}
+      - LAUNCHER_DELAY=${LAUNCHER_DELAY:-5}
+      - ENABLE_GPU=${ENABLE_GPU:-auto}
+      - AUDIO_PORT=${AUDIO_PORT:-3000}
+      - AUDIO_SAMPLE_RATE=${AUDIO_SAMPLE_RATE:-44100}
+      - AUDIO_BITRATE=${AUDIO_BITRATE:-128k}
+      - USER_ID=${USER_ID:-1000}
+      - GROUP_ID=${GROUP_ID:-1000}
+    volumes:
+      - dofus_home:/home/dofus
+    shm_size: "2gb"
+    restart: unless-stopped
+    # ── GPU passthrough (AMD/Intel) ────────────────────────────────────
+    # Descomenta devices y group_add si tu host tiene GPU AMD/Intel.
+    # Ajusta los GIDs a los de tu host (comandos: getent group video render).
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "983" # video
+      - "987" # render
+    # ── GPU passthrough (NVIDIA) ───────────────────────────────────────
+    # Requiere NVIDIA Container Toolkit en el host.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+volumes:
+  dofus_home:

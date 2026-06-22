@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dofus Container Audio</title>
+    <style>
+        body {
+            margin: 0;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1e1e2e;
+            color: #cdd6f4;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            text-align: center;
+            padding: 1rem;
+        }
+        h1 { margin-bottom: 0.5rem; }
+        p { color: #a6adc8; margin-bottom: 2rem; }
+        button {
+            background: #89b4fa;
+            border: none;
+            color: #1e1e2e;
+            padding: 1rem 2rem;
+            font-size: 1.1rem;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+        }
+        button:hover { background: #b4befe; }
+        .status {
+            margin-top: 1rem;
+            font-size: 0.9rem;
+            color: #a6adc8;
+        }
+    </style>
+</head>
+<body>
+    <h1>Audio del contenedor Dofus</h1>
+    <p>Pulsa el botón para escuchar el audio del juego en tu navegador.</p>
+    <button id="play-btn">Escuchar audio</button>
+    <div class="status" id="status">Esperando...</div>
+
+    <script>
+        const btn = document.getElementById('play-btn');
+        const status = document.getElementById('status');
+        let audio = null;
+
+        btn.addEventListener('click', () => {
+            if (!audio) {
+                audio = new Audio('/stream.mp3');
+                audio.crossOrigin = 'anonymous';
+                audio.play().then(() => {
+                    status.textContent = 'Reproduciendo audio del contenedor...';
+                    btn.textContent = 'Detener audio';
+                }).catch(e => {
+                    status.textContent = 'Error: ' + e.message;
+                    audio = null;
+                });
+            } else {
+                audio.pause();
+                audio = null;
+                status.textContent = 'Audio detenido';
+                btn.textContent = 'Escuchar audio';
+            }
+        });
+    </script>
+</body>
+</html>
