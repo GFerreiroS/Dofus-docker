@@ -12,8 +12,16 @@ rm -f "/tmp/.X11-unix/X${DISPLAY_NUM}"
 
 # ── Detectar GPU y construir flags adicionales ───────────────────────
 GPU_ARGS=""
-if [ "${ENABLE_GPU}" == "true" ] || { [ "${ENABLE_GPU}" == "auto" ] && [ -c /dev/dri/renderD128 ]; }; then
-    echo "[kasmvnc] Enabling hardware 3D acceleration"
+if [ "${ENABLE_GPU}" == "nvidia" ]; then
+    if [ -c /dev/nvidia0 ]; then
+        echo "[kasmvnc] NVIDIA GPU detected via NVIDIA Container Toolkit"
+        echo "[kasmvnc] Note: KasmVNC desktop uses software rendering; NVIDIA libs are available for apps"
+    else
+        echo "[kasmvnc] WARNING: ENABLE_GPU=nvidia but /dev/nvidia0 not found"
+        echo "[kasmvnc] Make sure NVIDIA Container Toolkit is installed and Docker is configured"
+    fi
+elif [ "${ENABLE_GPU}" == "true" ] || [ "${ENABLE_GPU}" == "amd" ] || [ "${ENABLE_GPU}" == "intel" ] || { [ "${ENABLE_GPU}" == "auto" ] && [ -c /dev/dri/renderD128 ]; }; then
+    echo "[kasmvnc] Enabling DRI3 hardware 3D acceleration"
     GPU_ARGS="-hw3d -drinode /dev/dri/renderD128"
 else
     echo "[kasmvnc] Using software rendering"
