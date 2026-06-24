@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-DISPLAY_NUM="${DISPLAY_NUM:-1}"
+DISPLAY_NUM="${DISPLAY_NUM:-0}"
 VNC_PORT="${VNC_PORT:-8080}"
 VNC_PASSWORD="${VNC_PASSWORD:-dofus123}"
 USER_ID="${USER_ID:-1000}"
@@ -13,11 +13,11 @@ export XDG_RUNTIME_DIR="/run/user/${USER_ID}"
 export PULSE_RUNTIME_PATH="/run/user/${USER_ID}"
 export PULSE_SINK=dofus_null
 
-# ── Wait for KasmVNC to be ready ─────────────────────────────────────
-echo "[launcher] Waiting for KasmVNC on port ${VNC_PORT}..."
+# ── Wait for the VNC gateway to be ready ─────────────────────────────
+echo "[launcher] Waiting for VNC gateway on port ${VNC_PORT}..."
 for i in $(seq 1 60); do
-    if curl -s -o /dev/null -u "dofus:${VNC_PASSWORD}" "http://127.0.0.1:${VNC_PORT}/" 2>/dev/null; then
-        echo "[launcher] KasmVNC is ready"
+    if curl -s -o /dev/null "http://127.0.0.1:${VNC_PORT}/" 2>/dev/null; then
+        echo "[launcher] VNC gateway is ready"
         break
     fi
     sleep 1
@@ -34,8 +34,10 @@ fi
 mkdir -p /home/dofus/.config /home/dofus/.local/share /home/dofus/.cache
 
 # ── Configurar navegador por defecto para logins OAuth/2FA/captcha ───
-if command -v chromium >/dev/null 2>&1; then
-    export BROWSER=/usr/bin/chromium
+# /usr/local/bin/chromium is a wrapper that disables the sandbox, which is
+# required when running inside Docker.
+if [ -x /usr/local/bin/chromium ]; then
+    export BROWSER=/usr/local/bin/chromium
     mkdir -p /home/dofus/.config
     cat > /home/dofus/.config/mimeapps.list <<EOF
 [Default Applications]
@@ -57,8 +59,15 @@ fi
 export APPDIR="${LAUNCHER_DIR}"
 
 echo "[launcher] Starting Ankama Launcher..."
-exec "${LAUNCHER}" \
+
+# The Ankama Launcher (Electron app) runs with --disable-gpu to avoid
+# the GLES library loading issues in the sandboxed GPU process.
+# Use --single-process to prevent forking which causes supervisor to think the process died.
+# GPU acceleration for the actual game (Dofus) will be handled separately
+# by wrapping the game executable with vglrun -d egl0.
+exec python3 /opt/scripts/wrap-launcher.py "${LAUNCHER}" \
     --no-sandbox \
     --disable-setuid-sandbox \
     --disable-dev-shm-usage \
-    --disable-gpu
+    --disable-gpu \
+    --single-process

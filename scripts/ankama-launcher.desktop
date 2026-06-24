@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Ankama Launcher
+Comment=Launch Ankama Games
+Exec=/usr/local/bin/ankama-launcher
+Icon=zaap
+Terminal=false
+Type=Application
+Categories=Game;
+StartupNotify=true

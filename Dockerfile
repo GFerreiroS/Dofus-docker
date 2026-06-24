@@ -23,7 +23,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     net-tools \
     xterm \
     expect \
+    tigervnc-common \
+    tigervnc-standalone-server \
     && rm -rf /var/lib/apt/lists/*
+
+# ── Low-latency PulseAudio daemon config (system default) ────────────
+RUN mkdir -p /etc/pulse && \
+    printf 'daemonize = no\nfail = yes\nallow-module-loading = yes\nallow-exit = yes\nuse-pid-file = yes\nsystem-instance = no\nlocal-server-type = user\nenable-shm = yes\nenable-memfd = yes\nshm-size-bytes = 0\nlock-memory = no\ncpu-limit = no\nhigh-priority = yes\nnice-level = -5\n; realtime-scheduling requires CAP_SYS_NICE which we may not have\n; realtime-scheduling = yes\n; realtime-priority = 5\nexit-idle-time = -1\nscache-idle-time = 20\ndl-search-path = /usr/lib/pulse-16.1+dfsg1/modules\nload-default-script-file = yes\ndefault-script-file = /etc/pulse/default.pa\nlog-target = auto\nlog-level = notice\nlog-meta = no\nlog-time = no\nlog-backtrace = 0\nresample-method = speex-float-0\navoid-resampling = true\nenable-remixing = yes\nremixing-use-all-sink-channels = yes\ndefault-fragments = 4\ndefault-fragment-size-msec = 5\ndefault-sample-rate = 44100\nalternate-sample-rate = 48000\n' > /etc/pulse/daemon.conf
 
 # ── Electron / GTK dependencies + navegador interno ──────────────────
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -41,23 +47,62 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium-sandbox \
     && rm -rf /var/lib/apt/lists/*
 
-ENV BROWSER=/usr/bin/chromium
+ENV BROWSER=/usr/local/bin/chromium
 
-# Asegurar que hay un .desktop para que xdg-open abra Chromium
-RUN mkdir -p /usr/share/applications && \
-    printf '[Desktop Entry]\nName=Chromium\nExec=/usr/bin/chromium --no-sandbox --disable-setuid-sandbox %%u\nType=Application\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n' \
+# Chromium's sandbox requires privileges that are not available inside a
+# default Docker container. Provide a wrapper that disables the sandbox and
+# a .desktop entry so xdg-open / the launcher use it automatically.
+RUN mkdir -p /usr/local/bin /usr/share/applications && \
+    printf '#!/bin/bash\nexec /usr/bin/chromium --no-sandbox --disable-setuid-sandbox "$@"\n' \
+    > /usr/local/bin/chromium && \
+    chmod +x /usr/local/bin/chromium && \
+    printf '[Desktop Entry]\nName=Chromium\nExec=/usr/local/bin/chromium %%u\nType=Application\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n' \
     > /usr/share/applications/chromium.desktop
 
-# ── GPU drivers (AMD/Intel/Mesa) ─────────────────────────────────────
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# ── Non-root user (before VirtualGL which needs vglusers group) ───────
+ARG USER_ID=1000
+ARG GROUP_ID=1000
+RUN groupadd -g ${GROUP_ID} dofus 2>/dev/null || true \
+    && groupadd -f video 2>/dev/null || true \
+    && groupadd -f render 2>/dev/null || true \
+    && groupadd -f vglusers 2>/dev/null || true \
+    && (id -u dofus 2>/dev/null || useradd -m -s /bin/bash -u ${USER_ID} -g ${GROUP_ID} dofus) \
+    && usermod -aG ssl-cert,video,render,vglusers dofus 2>/dev/null || true
+
+# ── GPU drivers (AMD/Intel/Mesa) + Xorg for VirtualGL ───────────────
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" udev \
+    ; rm -f /var/lib/dpkg/info/udev.postinst \
+    ; dpkg --configure -a \
+    && apt-get install -y --no-install-recommends \
     mesa-va-drivers \
     mesa-vdpau-drivers \
     libgl1-mesa-glx \
     libgl1-mesa-dri \
     libglx-mesa0 \
     mesa-utils \
+    mesa-vulkan-drivers \
+    vulkan-tools \
     pciutils \
+    xserver-xorg-core \
+    xserver-xorg-video-amdgpu \
+    xserver-xorg-video-dummy \
+    x11vnc \
     && rm -rf /var/lib/apt/lists/*
+
+# ── VirtualGL (GPU-accelerated OpenGL for remote displays) ──────────
+ARG VIRTUALGL_VERSION=3.1.4
+RUN wget -q --tries=5 --retry-connrefused "https://github.com/VirtualGL/VirtualGL/releases/download/${VIRTUALGL_VERSION}/virtualgl_${VIRTUALGL_VERSION}_amd64.deb" \
+        -O /tmp/virtualgl.deb \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/virtualgl.deb libglu1-mesa \
+    && rm -f /tmp/virtualgl.deb \
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod -aG vglusers dofus 2>/dev/null || true
+
+# ── Headless Xorg config (GPU-backed display :0) ────────────────────
+# Generated at runtime by /opt/scripts/start-xorg.sh based on lspci detection
+RUN mkdir -p /etc/X11/xorg.conf.d
 
 # ── KasmVNC v1.4.0 (Debian Bookworm amd64) ──────────────────────────
 ARG KASMVNC_VERSION=1.4.0
@@ -68,14 +113,13 @@ RUN wget -q "https://github.com/kasmtech/KasmVNC/releases/download/v${KASMVNC_VE
     && rm -f /tmp/kasmvncserver.deb \
     && rm -rf /var/lib/apt/lists/*
 
-# ── Non-root user ────────────────────────────────────────────────────
-ARG USER_ID=1000
-ARG GROUP_ID=1000
-RUN groupadd -g ${GROUP_ID} dofus \
-    && (groupadd -f video 2>/dev/null || true) \
-    && (groupadd -f render 2>/dev/null || true) \
-    && useradd -m -s /bin/bash -u ${USER_ID} -g ${GROUP_ID} dofus \
-    && usermod -a -G ssl-cert,video,render dofus
+# ── noVNC client (used by TigerVNC backend) ─────────────────────────
+ARG NOVNC_VERSION=1.5.0
+RUN mkdir -p /opt/backends/vnc/novnc \
+    && wget -q "https://github.com/novnc/noVNC/archive/v${NOVNC_VERSION}.tar.gz" -O /tmp/novnc.tar.gz \
+    && tar -xzf /tmp/novnc.tar.gz -C /tmp \
+    && mv /tmp/noVNC-${NOVNC_VERSION}/* /opt/backends/vnc/novnc/ \
+    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-${NOVNC_VERSION}
 
 # ── Directories ──────────────────────────────────────────────────────
 RUN mkdir -p /home/dofus/.vnc /opt/scripts /opt/ankama-launcher /run/dbus \
@@ -95,16 +139,21 @@ RUN wget -q "${LAUNCHER_URL}" -O /opt/ankama-launcher.AppImage \
 COPY scripts/xstartup /home/dofus/.vnc/xstartup
 COPY scripts/kasmvnc.yaml /home/dofus/.vnc/kasmvnc.yaml
 COPY scripts/kasmvnc-setpasswd.sh /opt/scripts/kasmvnc-setpasswd.sh
+COPY scripts/tigervnc-setpasswd.sh /opt/scripts/tigervnc-setpasswd.sh
 COPY scripts/start-dbus.sh /opt/scripts/start-dbus.sh
 COPY scripts/setup-gpu.sh /opt/scripts/setup-gpu.sh
-COPY scripts/start-kasmvnc.sh /opt/scripts/start-kasmvnc.sh
-COPY scripts/start-launcher.sh /opt/scripts/start-launcher.sh
+COPY scripts/start-xorg.sh /opt/scripts/start-xorg.sh
+COPY scripts/start-x11vnc.sh /opt/scripts/start-x11vnc.sh
+COPY scripts/start-openbox.sh /opt/scripts/start-openbox.sh
+COPY scripts/ankama-launcher.sh /usr/local/bin/ankama-launcher
+COPY scripts/ankama-launcher.desktop /usr/share/applications/ankama-launcher.desktop
 COPY scripts/healthcheck.sh /opt/scripts/healthcheck.sh
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /home/dofus/.vnc/xstartup /entrypoint.sh \
-    /opt/scripts/kasmvnc-setpasswd.sh /opt/scripts/start-dbus.sh \
-    /opt/scripts/setup-gpu.sh /opt/scripts/start-kasmvnc.sh \
-    /opt/scripts/start-launcher.sh /opt/scripts/healthcheck.sh \
+    /opt/scripts/kasmvnc-setpasswd.sh /opt/scripts/tigervnc-setpasswd.sh \
+    /opt/scripts/start-dbus.sh \
+    /opt/scripts/setup-gpu.sh \
+    /opt/scripts/start-xorg.sh /opt/scripts/start-x11vnc.sh /opt/scripts/start-openbox.sh /usr/local/bin/ankama-launcher /opt/scripts/healthcheck.sh \
     && chown -R dofus:dofus /home/dofus/.vnc
 
 # ── Default VNC password (change at runtime with VNC_PASSWORD) ───────
@@ -118,15 +167,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     htop \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip3 install --break-system-packages --no-cache-dir psutil flask
+RUN pip3 install --break-system-packages --no-cache-dir psutil flask websockets aiohttp
 
 # ── Monitor application ──────────────────────────────────────────────
 COPY monitor /opt/monitor
 RUN chown -R dofus:dofus /opt/monitor
 
-# ── Audio streaming server ───────────────────────────────────────────
-COPY audio /opt/audio
-RUN chown -R dofus:dofus /opt/audio
+# ── VNC backend (KasmVNC + native WebSocket audio) ───────────────────
+COPY backends /opt/backends
+RUN chown -R dofus:dofus /opt/backends \
+    && chmod +x /opt/backends/vnc/backend.sh \
+    /opt/backends/vnc/kasmvnc/start.sh \
+    /opt/backends/vnc/tigervnc/start.sh \
+    /opt/backends/vnc/audio/websocket_audio.py \
+    /opt/backends/vnc/audio/http_audio.py \
+    /opt/backends/vnc/audio/pulse.py \
+    /opt/backends/vnc/gateway/gateway.py
 
 # ── Supervisor configuration ─────────────────────────────────────────
 COPY scripts/supervisor/supervisord.conf /etc/supervisor/supervisord.conf
@@ -137,7 +193,7 @@ RUN mkdir -p /var/log/supervisor /var/run
 COPY scripts/healthcheck.sh /opt/scripts/healthcheck.sh
 RUN chmod +x /opt/scripts/healthcheck.sh
 
-EXPOSE 8080 5000 3000
+EXPOSE 8080 5000 3000 3001
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD /opt/scripts/healthcheck.sh

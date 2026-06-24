@@ -5,12 +5,14 @@ DISPLAY_NUM="${DISPLAY_NUM:-1}"
 RESOLUTION="${RESOLUTION:-1920x1080}"
 VNC_PORT="${VNC_PORT:-8080}"
 ENABLE_GPU="${ENABLE_GPU:-auto}"
+VNC_BACKEND="${VNC_BACKEND:-kasmvnc}"
+KASM_INTERNAL_PORT="${KASM_INTERNAL_PORT:-8081}"
 
 echo "[kasmvnc] Cleaning up stale lock files for display :${DISPLAY_NUM}..."
 rm -f "/tmp/.X${DISPLAY_NUM}-lock"
 rm -f "/tmp/.X11-unix/X${DISPLAY_NUM}"
 
-# ── Detectar GPU y construir flags adicionales ───────────────────────
+# ── Detect GPU and build extra flags ─────────────────────────────────
 GPU_ARGS=""
 if [ "${ENABLE_GPU}" == "nvidia" ]; then
     if [ -c /dev/nvidia0 ]; then
@@ -27,5 +29,13 @@ else
     echo "[kasmvnc] Using software rendering"
 fi
 
-echo "[kasmvnc] Starting KasmVNC on display :${DISPLAY_NUM}..."
-exec kasmvncserver ":${DISPLAY_NUM}" -geometry "${RESOLUTION}" -depth 24 -websocketPort "${VNC_PORT}" ${GPU_ARGS} -fg
+# ── Choose port: direct mode or gateway (internal) mode ──────────────
+if [ "${VNC_BACKEND}" == "kasmvnc" ]; then
+    WEBSOCKET_PORT="${VNC_PORT}"
+    echo "[kasmvnc] Starting KasmVNC directly on port ${WEBSOCKET_PORT}..."
+else
+    WEBSOCKET_PORT="${KASM_INTERNAL_PORT}"
+    echo "[kasmvnc] Starting KasmVNC internally on port ${WEBSOCKET_PORT} (gateway on ${VNC_PORT})..."
+fi
+
+exec kasmvncserver ":${DISPLAY_NUM}" -geometry "${RESOLUTION}" -depth 24 -websocketPort "${WEBSOCKET_PORT}" ${GPU_ARGS} -fg

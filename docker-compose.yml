@@ -8,14 +8,18 @@ services:
       - "${AUDIO_PORT:-3000}:${AUDIO_PORT:-3000}"
     environment:
       - RESOLUTION=${RESOLUTION:-1920x1080}
-      - DISPLAY_NUM=${DISPLAY_NUM:-1}
+      - DISPLAY_NUM=${DISPLAY_NUM:-0}
       - VNC_PASSWORD=${VNC_PASSWORD:-dofus123}
       - VNC_PORT=${VNC_PORT:-8080}
+      - VNC_BACKEND=${VNC_BACKEND:-tigervnc}
+      - KASM_INTERNAL_PORT=${KASM_INTERNAL_PORT:-8081}
+      - RFB_PORT=${RFB_PORT:-5901}
       - LAUNCHER_DELAY=${LAUNCHER_DELAY:-5}
       - ENABLE_GPU=${ENABLE_GPU:-auto}
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-all}
       - AUDIO_PORT=${AUDIO_PORT:-3000}
+      - AUDIO_WS_PORT=${AUDIO_WS_PORT:-3001}
       - AUDIO_SAMPLE_RATE=${AUDIO_SAMPLE_RATE:-44100}
       - AUDIO_BITRATE=${AUDIO_BITRATE:-128k}
       - USER_ID=${USER_ID:-1000}
@@ -26,21 +30,24 @@ services:
     restart: unless-stopped
     # ── GPU passthrough (NVIDIA) ───────────────────────────────────────
     # Requiere NVIDIA Container Toolkit en el host.
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
     # ── GPU passthrough (AMD/Intel) ────────────────────────────────────
     # Si tu host tiene GPU AMD/Intel, comenta el bloque NVIDIA de arriba
     # y descomenta devices/group_add, ajustando los GIDs a tu host.
-    # devices:
-    #   - /dev/dri:/dev/dri
-    # group_add:
-    #   - "983" # video
-    #   - "987" # render
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "983" # video
+      - "987" # render
+    cap_add:
+      - SYS_ADMIN  # Required for Chromium/Electron sandbox inside Docker
+      - SYS_RAWIO  # For DRM/GPU access
 
 volumes:
   dofus_home:

@@ -956,7 +956,7 @@ Sonido del juego redirigido al navegador mediante un stream MP3 sobre HTTP, func
   if [ "$USER_ID" != "1000" ] || [ "$GROUP_ID" != "1000" ]; then
       groupmod -g "$GROUP_ID" dofus
       usermod -u "$USER_ID" -g "$GROUP_ID" dofus
-      chown -R dofus:dofus /opt/ankama-launcher-extracted /opt/audio /opt/monitor /home/dofus/.vnc
+      chown -R dofus:dofus /opt/ankama-launcher-extracted /opt/backends /opt/monitor /home/dofus/.vnc 2>/dev/null || true
   fi
   ```
 - Se crea y propietariza `/run/user/${USER_ID}` para PulseAudio.
@@ -994,7 +994,80 @@ Proyecto completamente empaquetado, documentado y listo para desplegar con un si
 
 ---
 
-## **FASE 8 – Mantenimiento Continuo**  
+## **FASE 8 – Backend VNC con audio nativo**  
+*(Completada)*
+
+**Estado:** ✅ Completada y verificada.
+
+Se ha implementado un **backend VNC con audio nativo** que unifica el escritorio VNC (TigerVNC + noVNC) y el audio en una única página web, eliminando la necesidad de abrir un puerto separado solo para el audio.
+
+### Arquitectura
+
+- **TigerVNC** es el servidor VNC por defecto. Escucha en el puerto RFB (`RFB_PORT`, por defecto 5901).
+- **noVNC** es el cliente web VNC, servido por el gateway en `/static/novnc/`.
+- Un **gateway** basado en `aiohttp` escucha en `VNC_PORT` (8080) y:
+  - Sirve una interfaz web unificada en `/` con noVNC embebido y un panel de audio nativo.
+  - Convierte el WebSocket del navegador (`/websockify`) al puerto TCP RFB de TigerVNC.
+  - Expone el audio nativo por WebSocket en `/audio-ws`.
+  - Mantiene el stream MP3 legacy en `/stream.mp3`.
+- **Audio nativo**: `ffmpeg` captura el monitor del sink `dofus_null` y lo codifica a PCM 16-bit estéreo; un servidor WebSocket (`websockets`) transmite los datos a los navegadores conectados. El cliente web reproduce el PCM mediante la Web Audio API.
+- El stream MP3 legacy sigue disponible en el puerto `AUDIO_PORT` (3000) para compatibilidad.
+- **KasmVNC** sigue disponible como backend legacy (`VNC_BACKEND=kasmvnc`).
+
+### Archivos añadidos o modificados
+
+| Archivo | Propósito |
+|---|---|
+| `backends/vnc/backend.sh` | Controlador del backend con interfaz común `start/stop/health/config` |
+| `backends/vnc/tigervnc/start.sh` | Arranque de TigerVNC en el puerto RFB |
+| `backends/vnc/kasmvnc/start.sh` | Arranque de KasmVNC (legacy) |
+| `backends/vnc/novnc/` | Cliente web noVNC |
+| `backends/vnc/audio/pulse.py` | Utilidades compartidas de PulseAudio |
+| `backends/vnc/audio/http_audio.py` | Servidor legacy de stream MP3 |
+| `backends/vnc/audio/websocket_audio.py` | Servidor WebSocket de audio nativo (PCM) |
+| `backends/vnc/gateway/gateway.py` | Gateway unificado VNC + audio; proxy WebSocket→TCP RFB para TigerVNC |
+| `backends/vnc/ui/index.html` | Interfaz web unificada (noVNC + audio nativo) |
+| `entrypoint.sh` | Exporta variables y activa/desactiva servicios según `VNC_BACKEND` |
+| `scripts/supervisor/tigervnc.conf` | Servicio de TigerVNC |
+| `scripts/supervisor/kasmvnc.conf` | Servicio de KasmVNC (legacy) |
+| `scripts/supervisor/audio-http.conf` | Servicio del stream MP3 legacy |
+| `scripts/supervisor/audio-ws.conf` | Servicio del audio nativo WebSocket |
+| `scripts/supervisor/vnc-gateway.conf` | Servicio del gateway unificado |
+| `Dockerfile` | Instala TigerVNC, noVNC, `websockets` y `aiohttp`; copia `backends/` |
+| `docker-compose.yml` | Añade `VNC_BACKEND`, `RFB_PORT`, `KASM_INTERNAL_PORT`, `AUDIO_WS_PORT` |
+| `.env.example` | Documenta las nuevas variables |
+| `README.md` | Documenta el modo `tigervnc` y el modo legacy |
+
+### Variables de entorno
+
+| Variable | Default | Descripción |
+|---|---|---|
+| `VNC_BACKEND` | `tigervnc` | `tigervnc`/`native` (gateway con audio), `kasmvnc` (legacy) |
+| `RFB_PORT` | `5901` | Puerto RFB de TigerVNC |
+| `KASM_INTERNAL_PORT` | `8081` | Puerto interno de KasmVNC en modo `kasmvnc` |
+| `AUDIO_WS_PORT` | `3001` | Puerto interno del WebSocket de audio nativo |
+
+### Pruebas realizadas
+
+| Prueba | Resultado |
+|---|---|
+| Imagen construye con TigerVNC + noVNC | ✅ |
+| Modo `tigervnc` levanta TigerVNC + gateway + audio-ws | ✅ |
+| Interfaz unificada responde en `/` | ✅ |
+| noVNC se conecta a TigerVNC vía `/websockify` | ✅ |
+| WebSocket de audio nativo (`/audio-ws`) transmite PCM | ✅ |
+| Stream MP3 legacy sigue disponible en `/stream.mp3` y puerto 3000 | ✅ |
+| Modo `kasmvnc` legacy sigue funcionando | ✅ |
+
+### Próximos pasos
+
+- Refactor completo a la arquitectura por capas propuesta (`core/` + `backends/`) para soportar backends adicionales como Sunshine o WebRTC.
+- Mejorar la latencia del audio nativo con AudioWorklet en lugar de AudioBufferSourceNode.
+- Añadir autenticación opcional al gateway y al WebSocket de audio.
+
+---
+
+## **FASE 9 – Mantenimiento Continuo**  
 *(Más allá del lanzamiento)*
 
 - Monitorizar cambios en el launcher de Ankama (nuevas versiones de Electron, rutas de instalación) y actualizar la imagen base.
@@ -1006,13 +1079,9 @@ Proyecto completamente empaquetado, documentado y listo para desplegar con un si
 ## **TODO – Próximas mejoras pendientes**
 
 ### WebRTC
-Streaming de vídeo en tiempo real al navegador mediante WebRTC, eliminando la necesidad de VNC. Latencia ultrabaja directamente en el navegador sin cliente adicional. Complejidad alta (ICE, STUN, TURN, señalización, captura, codificación).
 
 ### Sunshine + Moonlight
 Sustituir KasmVNC por Sunshine como backend de streaming. Sunshine captura la sesión gráfica y codifica usando la GPU (NVENC, AMF, VA-API), ofreciendo latencia muy baja. El usuario necesita el cliente Moonlight para conectarse. Ideal para juego fluido.
-
-### Backend VNC alternativo con audio nativo
-Si aparece un VNC que soporte audio por defecto (KasmVNC newer version, TurboVNC + pulse, etc.), añadirlo como backend para eliminar la dependencia del stream MP3 separado y mejorar la integración del clipboard.
 
 ### Rendimiento sin GPU
 Optimizar el renderizado por software (swiftshader, llvmpipe, va-api) para que el juego sea jugable incluso sin aceleración 3D por hardware.
@@ -1021,7 +1090,7 @@ Optimizar el renderizado por software (swiftshader, llvmpipe, va-api) para que e
 Adaptar el proyecto para ejecutarse en ARM64 (Raspberry Pi, Radxa Orion O6N, Apple Silicon) usando box64 para emular el launcher y Dofus (x86_64). La GPU Immortalis G720 del O6N tiene driver Panthor y soporta Vulkan 1.3, lo que hace viable pasar las llamadas Vulkan de Dofus a la GPU nativa mediante box64. Requiere Dockerfile multi-arch, instalación de box64 y pruebas de rendimiento.
 
 ### Arquitectura por capas (refactor)
-Refundar el proyecto con una interfaz común `Backend { start, stop, healthcheck, config }`. Cada backend (KasmVNC, noVNC, Sunshine, WebRTC) implementa esa interfaz. El Core (launcher, X11, audio, GPU, monitor) nunca sabe qué backend está usando. Cambiar de backend = cambiar una variable de entorno y reiniciar.
+Refundar el proyecto con una interfaz común `Backend { start, stop, healthcheck, config }`. Cada backend (TigerVNC/noVNC, KasmVNC, Sunshine, WebRTC) implementa esa interfaz. El Core (launcher, X11, audio, GPU, monitor) nunca sabe qué backend está usando. Cambiar de backend = cambiar una variable de entorno y reiniciar.
 
 ```
 dofus-container/
@@ -1033,8 +1102,8 @@ dofus-container/
 │   ├── gpu/
 │   └── monitoring/
 ├── backends/
+│   ├── tigervnc/
 │   ├── kasmvnc/
-│   ├── novnc/
 │   ├── sunshine/
 │   └── webrtc/
 ├── config/
@@ -1053,8 +1122,10 @@ dofus-container/
 | Electron/GTK      | `libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 libgbm1 libdrm2 libasound2 libglib2.0-0 libsecret-1-0 libdrm-intel1 chromium chromium-sandbox` |
 | GPU (NVIDIA)      | `libnvidia-gl-535 nvidia-utils-535` (versión depende del host), `nvidia-container-toolkit` en el host |
 | GPU (AMD/Intel)   | `mesa-va-drivers mesa-vdpau-drivers libgl1-mesa-glx libgl1-mesa-dri`                       |
-| Monitor + Audio   | `python3 python3-pip procps htop`, librerías Python: `psutil flask`                        |
-| KasmVNC           | Descarga .deb desde GitHub                                                                 |
+| Monitor + Audio   | `python3 python3-pip procps htop`, librerías Python: `psutil flask websockets aiohttp`     |
+| TigerVNC          | `tigervnc-standalone-server` desde apt                                                     |
+| noVNC             | Descarga desde GitHub releases                                                             |
+| KasmVNC           | Descarga .deb desde GitHub (legacy)                                                        |
 | Launcher          | AppImage oficial (ubicación `/opt/`)                                                       |
 
 ---

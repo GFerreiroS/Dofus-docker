@@ -1,13 +1,13 @@
 # Dofus Container
 
-Ejecuta el launcher y el juego **Dofus** dentro de un contenedor Docker, con acceso remoto al escritorio a través del navegador usando **KasmVNC**, monitorización básica y redirección de audio al navegador.
+Ejecuta el launcher y el juego **Dofus** dentro de un contenedor Docker, con acceso remoto al escritorio a través del navegador usando **TigerVNC + noVNC**, monitorización básica y redirección de audio al navegador.
 
 ## Características
 
-- Escritorio completo con **Openbox** + **KasmVNC** accesible desde el navegador.
+- Escritorio completo con **Openbox** + **TigerVNC** + **noVNC** accesible desde el navegador.
 - **Ankama Launcher** y Dofus funcionando en un entorno aislado.
 - **Navegador Chromium** incluido dentro del contenedor para logins OAuth/2FA/captcha del launcher.
-- **Audio** del juego redirigido al navegador vía stream MP3 (PulseAudio + ffmpeg + Flask).
+- **Audio** del juego redirigido al navegador vía WebSocket PCM (baja latencia) y stream MP3 legacy.
 - Panel de **monitorización** de recursos del contenedor.
 - Soporte opcional de **GPU** (NVIDIA, AMD/Intel).
 - Variables de entorno configurables y mapeo de UID/GID.
@@ -29,11 +29,17 @@ Ejecuta el launcher y el juego **Dofus** dentro de un contenedor Docker, con acc
 ├── entrypoint.sh
 ├── .env.example
 ├── README.md
-├── audio/                  # Servidor de audio Flask + plantilla del reproductor
+├── backends/               # Backends de streaming
+│   └── vnc/                # Backend VNC con audio nativo
+│       ├── audio/          # Servidores de audio (HTTP MP3 + WebSocket PCM)
+│       ├── gateway/        # Gateway unificado VNC + audio
+│       ├── kasmvnc/        # Arranque de KasmVNC (legacy)
+│       ├── novnc/          # Cliente web noVNC
+│       ├── tigervnc/       # Arranque de TigerVNC
+│       └── ui/             # Interfaz web unificada
 ├── monitor/                # Panel de monitorización Flask
 ├── scripts/                # Scripts de arranque y utilidades
 │   ├── healthcheck.sh
-│   ├── start-kasmvnc.sh
 │   ├── start-launcher.sh
 │   ├── setup-gpu.sh
 │   └── supervisor/         # Configuración de Supervisor
@@ -55,7 +61,7 @@ Ejecuta el launcher y el juego **Dofus** dentro de un contenedor Docker, con acc
 5. Abre en el navegador:
    - Escritorio remoto: `http://localhost:8080`
    - Panel de monitorización: `http://localhost:5000`
-   - Reproductor de audio: `http://localhost:3000`
+   - Audio legacy: `http://localhost:3000` (solo en modo `VNC_BACKEND=kasmvnc`)
 6. Inicia sesión en el launcher de Ankama y lanza Dofus.
    - Si el launcher pide abrir un navegador (OAuth/2FA/captcha), el contenedor incluye Chromium y se abrirá automáticamente dentro del escritorio virtual.
 
@@ -70,8 +76,12 @@ Todas las opciones se definen en el archivo `.env`:
 | `RESOLUTION` | Resolución del escritorio virtual | `1920x1080` |
 | `DISPLAY_NUM` | Número de display X11 | `1` |
 | `VNC_PASSWORD` | Contraseña del VNC | `dofus123` |
-| `VNC_PORT` | Puerto del VNC | `8080` |
-| `AUDIO_PORT` | Puerto del stream de audio | `3000` |
+| `VNC_PORT` | Puerto del VNC/web | `8080` |
+| `VNC_BACKEND` | Backend VNC: `tigervnc` (default), `native` (alias), `kasmvnc` (legacy) | `tigervnc` |
+| `KASM_INTERNAL_PORT` | Puerto interno de KasmVNC en modo `kasmvnc` | `8081` |
+| `RFB_PORT` | Puerto RFB de TigerVNC | `5901` |
+| `AUDIO_PORT` | Puerto del stream de audio legacy MP3 | `3000` |
+| `AUDIO_WS_PORT` | Puerto interno del audio nativo por WebSocket | `3001` |
 | `AUDIO_SAMPLE_RATE` | Frecuencia de muestreo del audio | `44100` |
 | `AUDIO_BITRATE` | Bitrate del stream MP3 | `128k` |
 | `LAUNCHER_DELAY` | Segundos de espera antes de lanzar el launcher | `5` |
@@ -105,18 +115,35 @@ getent group render
 
 ## Audio en el navegador
 
-KasmVNC 1.4.0 no incluye soporte de audio nativo en su paquete Debian. Este proyecto usa un servidor de audio propio:
+TigerVNC no transporta audio. Este proyecto añade audio nativo por WebSocket dentro de la misma página web que el escritorio.
 
-1. PulseAudio crea un sink virtual `dofus_null`.
-2. El juego envía el audio a ese sink.
-3. ffmpeg codifica el monitor del sink a MP3.
-4. Un servidor Flask sirve el stream en `http://localhost:3000/stream.mp3`.
+### Modo `tigervnc` (por defecto)
+
+En este modo un gateway unifica VNC y audio en el puerto `VNC_PORT` (8080):
+
+1. TigerVNC sirve el escritorio por el puerto RFB (5901 por defecto).
+2. noVNC se conecta al gateway por WebSocket en `/websockify`.
+3. PulseAudio crea un sink virtual `dofus_null`.
+4. ffmpeg codifica el monitor del sink a PCM 16-bit estéreo.
+5. Un servidor WebSocket (`audio-ws`) sirve el audio con baja latencia.
+6. El gateway expone el audio en `http://localhost:8080/audio-ws` y la interfaz unificada en `/`.
 
 Para escuchar el audio:
 
-1. Abre `http://localhost:3000/` en el navegador.
-2. Pulsa **Play** en el reproductor (los navegadores bloquean el autoplay).
-3. El audio del juego se reproduce en esa pestaña.
+1. Abre `http://localhost:8080/` en el navegador.
+2. Introduce la contraseña de TigerVNC cuando lo pida.
+3. Pulsa **Activar audio nativo** en la barra superior (los navegadores bloquean el autoplay).
+4. El audio del juego se reproduce en la misma pestaña.
+
+También se mantiene el stream legacy MP3 en `http://localhost:3000/stream.mp3`.
+
+### Modo `kasmvnc` (legacy)
+
+Si prefieres el comportamiento anterior, establece `VNC_BACKEND=kasmvnc`:
+
+1. KasmVNC escucha directamente en `VNC_PORT`.
+2. El servidor Flask sirve el stream MP3 en `http://localhost:3000/stream.mp3`.
+3. Abre `http://localhost:3000/` y pulsa **Play**.
 
 ## Solución de problemas
 
@@ -124,7 +151,7 @@ Para escuchar el audio:
 
 - Espera unos segundos; el launcher tarda en iniciarse.
 - Revisa los logs: `docker compose logs -f dofus`.
-- Comprueba que KasmVNC está saludable: `docker compose ps`.
+- Comprueba que `tigervnc` y `vnc-gateway` estén `RUNNING`: `docker compose exec dofus supervisorctl status`.
 
 ### El launcher no arranca
 

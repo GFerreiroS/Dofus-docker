@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dofus Container - TigerVNC + audio nativo</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0;
+            padding: 0;
+            height: 100%;
+            background: #11111b;
+            color: #cdd6f4;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            overflow: hidden;
+        }
+        #toolbar {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+            padding: 0.5rem 1rem;
+            background: #181825;
+            border-bottom: 1px solid #313244;
+            height: 48px;
+        }
+        #toolbar h1 {
+            margin: 0;
+            font-size: 1rem;
+            color: #89b4fa;
+        }
+        #toolbar button {
+            background: #45475a;
+            border: none;
+            color: #cdd6f4;
+            padding: 0.4rem 0.8rem;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.9rem;
+        }
+        #toolbar button:hover { background: #585b70; }
+        #toolbar button.active { background: #a6e3a1; color: #1e1e2e; }
+        #toolbar button:disabled { opacity: 0.5; cursor: not-allowed; }
+        #toolbar .status {
+            margin-left: auto;
+            font-size: 0.85rem;
+            color: #a6adc8;
+        }
+        #main {
+            display: flex;
+            height: calc(100% - 48px);
+        }
+        #vnc-screen {
+            flex: 1;
+            position: relative;
+            background: #000;
+            overflow: hidden;
+        }
+        #vnc-screen canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        #audio-panel {
+            width: 280px;
+            background: #181825;
+            border-left: 1px solid #313244;
+            padding: 1rem;
+            display: none;
+            flex-direction: column;
+            gap: 1rem;
+        }
+        #audio-panel.open { display: flex; }
+        #audio-panel h2 { margin: 0; font-size: 1rem; display: flex; align-items: center; justify-content: space-between; }
+        #audio-panel p { font-size: 0.85rem; color: #a6adc8; margin: 0; }
+        #volume { width: 100%; }
+        #audio-panel .close-btn {
+            background: transparent; border: none; color: #a6adc8;
+            font-size: 1.2rem; cursor: pointer; padding: 0; line-height: 1;
+        }
+        #audio-panel .close-btn:hover { color: #f38ba8; }
+        #vnc-auth {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: #181825;
+            border: 1px solid #313244;
+            border-radius: 8px;
+            padding: 1.5rem;
+            display: none;
+            flex-direction: column;
+            gap: 0.8rem;
+            min-width: 280px;
+        }
+        #vnc-auth.open { display: flex; }
+        #vnc-auth input {
+            background: #1e1e2e;
+            border: 1px solid #313244;
+            color: #cdd6f4;
+            padding: 0.5rem;
+            border-radius: 4px;
+        }
+        #vnc-auth label { font-size: 0.85rem; color: #a6adc8; }
+    </style>
+</head>
+<body>
+    <div id="toolbar">
+        <h1>Dofus Container</h1>
+        <button id="audio-toggle">Activar audio nativo</button>
+        <button id="mp3-toggle">Abrir stream MP3</button>
+        <button id="reconnect">Reconectar VNC</button>
+        <span class="status" id="status">Conectando VNC...</span>
+    </div>
+    <div id="main">
+        <div id="vnc-screen"></div>
+        <div id="vnc-auth">
+            <h2>Contraseña VNC</h2>
+            <label for="vnc-password">Introduce la contraseña de TigerVNC:</label>
+            <input id="vnc-password" type="password" placeholder="Contraseña">
+            <button id="vnc-connect">Conectar</button>
+        </div>
+        <div id="audio-panel">
+            <h2>Audio nativo <button class="close-btn" id="audio-close">&times;</button></h2>
+            <p>El audio se transmite por WebSocket desde el contenedor.</p>
+            <label for="volume">Volumen</label>
+            <input id="volume" type="range" min="0" max="1" step="0.05" value="0.8">
+            <p id="audio-status">Desconectado</p>
+        </div>
+    </div>
+
+    <script type="module">
+        import RFB from '/static/novnc/core/rfb.js';
+
+        const status = document.getElementById('status');
+        const vncScreen = document.getElementById('vnc-screen');
+        const vncAuth = document.getElementById('vnc-auth');
+        const vncPassword = document.getElementById('vnc-password');
+        const vncConnect = document.getElementById('vnc-connect');
+        const audioToggle = document.getElementById('audio-toggle');
+        const mp3Toggle = document.getElementById('mp3-toggle');
+        const audioPanel = document.getElementById('audio-panel');
+        const audioStatus = document.getElementById('audio-status');
+        const volumeSlider = document.getElementById('volume');
+        const reconnectBtn = document.getElementById('reconnect');
+
+        let rfb = null;
+        let ws = null;
+        let audioCtx = null;
+        let audioWorkletNode = null;
+
+        function updateStatus(msg) {
+            status.textContent = msg;
+            console.log('[UI]', msg);
+        }
+
+        function connectVnc() {
+            if (rfb) {
+                try { rfb.disconnect(); } catch (e) {}
+                rfb = null;
+            }
+
+            const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const url = `${proto}//${window.location.host}/websockify`;
+
+            updateStatus('Conectando VNC...');
+            try {
+                rfb = new RFB(vncScreen, url, { shared: true });
+            } catch (err) {
+                updateStatus('Error al crear RFB: ' + err.message);
+                return;
+            }
+
+            rfb.viewOnly = false;
+            rfb.scaleViewport = true;
+            rfb.resizeSession = true;
+            rfb.qualityLevel = 6;
+            rfb.compressionLevel = 2;
+
+            rfb.addEventListener('connect', () => {
+                updateStatus('VNC conectado');
+                vncAuth.classList.remove('open');
+            });
+            rfb.addEventListener('disconnect', (e) => {
+                const clean = e.detail && e.detail.clean;
+                updateStatus('VNC desconectado' + (clean ? '' : ' (error)'));
+            });
+            rfb.addEventListener('credentialsrequired', () => {
+                updateStatus('El servidor VNC solicita contraseña; esta configuración no debería ocurrir.');
+                vncAuth.classList.add('open');
+                vncPassword.focus();
+            });
+            rfb.addEventListener('securityfailure', (e) => {
+                updateStatus('Fallo de seguridad VNC: ' + (e.detail.reason || 'desconocido'));
+            });
+            rfb.addEventListener('desktopname', (e) => {
+                updateStatus('Escritorio: ' + e.detail.name);
+            });
+            rfb.addEventListener('clipboard', (e) => {
+                // Server -> local clipboard: copy received text to the host
+                const text = e.detail.text;
+                navigator.clipboard.writeText(text).then(() => {
+                    updateStatus('Clipboard copiado del servidor');
+                }).catch((err) => {
+                    updateStatus('Clipboard no se pudo copiar: ' + err.message);
+                });
+            });
+        }
+
+        vncConnect.addEventListener('click', () => {
+            const password = vncPassword.value;
+            if (!password) return;
+            if (rfb) {
+                rfb.sendCredentials({ password: password });
+            }
+            vncAuth.classList.remove('open');
+        });
+
+        vncPassword.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') vncConnect.click();
+        });
+
+        reconnectBtn.addEventListener('click', () => {
+            connectVnc();
+        });
+
+        function initAudioContext() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)({
+                    sampleRate: 44100,
+                    latencyHint: 'interactive',
+                });
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        async function startNativeAudio() {
+            initAudioContext();
+            audioToggle.disabled = true;
+            audioToggle.textContent = 'Iniciando audio...';
+            try {
+                await initAudioWorklet();
+            } catch (err) {
+                audioStatus.textContent = 'Error: ' + err.message;
+                audioToggle.disabled = false;
+                audioToggle.textContent = 'Activar audio nativo';
+                return;
+            }
+            audioToggle.disabled = false;
+            const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${proto}//${window.location.host}/audio-ws`);
+            ws.binaryType = 'arraybuffer';
+
+            ws.onopen = () => {
+                audioStatus.textContent = 'Conectado (esperando audio...)';
+                updateStatus('Audio nativo activo');
+            };
+
+            ws.onmessage = (event) => {
+                if (!(event.data instanceof ArrayBuffer)) return;
+                playPcmChunk(new Int16Array(event.data));
+            };
+
+            ws.onclose = () => {
+                audioStatus.textContent = 'Desconectado';
+                updateStatus('Audio desconectado');
+                audioToggle.classList.remove('active');
+                audioToggle.textContent = 'Activar audio nativo';
+                audioPanel.classList.remove('open');
+            };
+
+            ws.onerror = (e) => {
+                audioStatus.textContent = 'Error de conexión';
+                console.error('Audio WS error', e);
+            };
+
+            audioToggle.classList.add('active');
+            audioToggle.textContent = 'Desactivar audio nativo';
+            audioPanel.classList.add('open');
+        }
+
+        function stopNativeAudio() {
+            if (ws) { ws.close(); ws = null; }
+            if (audioWorkletNode) {
+                audioWorkletNode.disconnect();
+                audioWorkletNode = null;
+            }
+            if (audioCtx) { audioCtx.suspend(); }
+            audioToggle.classList.remove('active');
+            audioToggle.textContent = 'Activar audio nativo';
+            audioPanel.classList.remove('open');
+            updateStatus('Audio detenido');
+        }
+
+        async function initAudioWorklet() {
+            if (audioWorkletNode) return;
+            const workletCode = `
+                class PcmPlayer extends AudioWorkletProcessor {
+                    constructor() {
+                        super();
+                        const N = 16384;
+                        this.ring = new Float32Array(N);
+                        this.writePos = 0;
+                        this.readPos = 0;
+                        this.volume = 1.0;
+                        this.started = false;
+                        this.underrunCount = 0;
+                        const channels = 2;
+                        this.channels = channels;
+                        const sr = globalThis.sampleRate || 44100;
+                        this.preBuffer = Math.ceil(sr * 0.012) * channels;
+                        this.port.onmessage = (e) => {
+                            if (e.data.type === 'pcm') {
+                                const data = new Float32Array(e.data.data);
+                                for (let i = 0; i < data.length; i++) {
+                                    this.ring[this.writePos] = data[i];
+                                    this.writePos = (this.writePos + 1) % this.ring.length;
+                                }
+                            } else if (e.data.type === 'volume') {
+                                this.volume = e.data.value;
+                            } else if (e.data.type === 'reset') {
+                                this.writePos = 0;
+                                this.readPos = 0;
+                                this.started = false;
+                            }
+                        };
+                    }
+                    _avail() {
+                        let a = this.writePos - this.readPos;
+                        if (a < 0) a += this.ring.length;
+                        return a;
+                    }
+                    process(inputs, outputs) {
+                        const output = outputs[0];
+                        const ch = this.channels;
+                        const n = output[0].length;
+                        let avail = this._avail();
+                        if (!this.started) {
+                            if (avail >= this.preBuffer) this.started = true;
+                            else {
+                                output[0].fill(0);
+                                output[1].fill(0);
+                                return true;
+                            }
+                        }
+                        for (let i = 0; i < n; i++) {
+                            if (avail >= ch) {
+                                output[0][i] = this.ring[this.readPos] * this.volume;
+                                output[1][i] = this.ring[(this.readPos + 1) % this.ring.length] * this.volume;
+                                this.readPos = (this.readPos + ch) % this.ring.length;
+                                avail -= ch;
+                            } else {
+                                if (this.underrunCount++ % 100 === 0) {
+                                    this.port.postMessage({ type: 'underrun' });
+                                }
+                                output[0][i] = 0;
+                                output[1][i] = 0;
+                            }
+                        }
+                        return true;
+                    }
+                }
+                registerProcessor('pcm-player', PcmPlayer);
+            `;
+            const blob = new Blob([workletCode], { type: 'application/javascript' });
+            const workletUrl = URL.createObjectURL(blob);
+            await audioCtx.audioWorklet.addModule(workletUrl);
+            audioWorkletNode = new AudioWorkletNode(audioCtx, 'pcm-player', {
+                numberOfInputs: 0,
+                numberOfOutputs: 1,
+                outputChannelCount: [2],
+            });
+            audioWorkletNode.connect(audioCtx.destination);
+            URL.revokeObjectURL(workletUrl);
+        }
+
+        function playPcmChunk(pcm) {
+            if (!audioWorkletNode) return;
+            const floatPcm = new Float32Array(pcm.length);
+            for (let i = 0; i < pcm.length; i++) {
+                floatPcm[i] = pcm[i] / 32768.0;
+            }
+            audioWorkletNode.port.postMessage({ type: 'pcm', data: floatPcm.buffer }, [floatPcm.buffer]);
+        }
+
+        document.getElementById('audio-close').addEventListener('click', () => {
+            audioPanel.classList.remove('open');
+        });
+
+        volumeSlider.addEventListener('input', () => {
+            if (audioWorkletNode) {
+                audioWorkletNode.port.postMessage({ type: 'volume', value: parseFloat(volumeSlider.value) });
+            }
+        });
+
+        audioToggle.addEventListener('click', () => {
+            if (audioToggle.classList.contains('active')) {
+                stopNativeAudio();
+            } else {
+                startNativeAudio();
+            }
+        });
+
+        mp3Toggle.addEventListener('click', () => {
+            window.open('/stream.mp3', '_blank');
+        });
+
+        // ── Transparent bidirectional clipboard ───────────────────────────
+        // Server -> host: automatically copy text received from the VNC server
+        // to the browser's clipboard.
+        // Host -> server: press Ctrl+Shift+V to paste the local clipboard into
+        // the remote session.
+        async function pasteLocalClipboardToServer() {
+            if (!rfb) return;
+            try {
+                const text = await navigator.clipboard.readText();
+                if (text) {
+                    rfb.clipboardPasteFrom(text);
+                    updateStatus('Clipboard pegado en el servidor');
+                }
+            } catch (err) {
+                updateStatus('No se pudo leer el clipboard: ' + err.message);
+            }
+        }
+
+        window.addEventListener('keydown', (e) => {
+            // Ctrl+Shift+V (or Cmd+Shift+V on macOS) to inject local clipboard
+            if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+                e.preventDefault();
+                pasteLocalClipboardToServer();
+            }
+        });
+
+        window.addEventListener('beforeunload', () => {
+            if (ws) ws.close();
+            if (rfb) rfb.disconnect();
+        });
+
+        // Start VNC. Authentication is handled by the gateway via HTTP Basic
+        // Auth; the RFB connection itself uses SecurityTypes None.
+        connectVnc();
+    </script>
+</body>
+</html>
