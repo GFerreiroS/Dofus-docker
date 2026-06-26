@@ -173,23 +173,25 @@
             underruns: 0, fillFrames: 0, raf: 0, lastT: performance.now(),
         };
 
-        // noVNC creates its own WebSocket internally, so wrap the global one to
-        // observe VNC traffic. We only add a passive listener for the websockify
-        // socket; noVNC's own handlers and behaviour are unaffected.
-        const NativeWebSocket = window.WebSocket;
-        window.WebSocket = class extends NativeWebSocket {
-            constructor(url, protocols) {
-                super(url, protocols);
-                if (typeof url === 'string' && url.indexOf('/websockify') !== -1) {
-                    this.addEventListener('message', (ev) => {
+        // Passively measure VNC traffic for the HUD by hooking noVNC's own
+        // socket AFTER it connects. Do NOT replace the global WebSocket
+        // constructor — subclassing it breaks noVNC's raw-channel validation
+        // ("Raw channel missing property: send"). If noVNC internals change, the
+        // try/catch just leaves the VNC counters at 0.
+        function hookVncSocket() {
+            try {
+                const inner = rfb && rfb._sock && (rfb._sock._websocket || rfb._sock._rawChannel);
+                if (inner && !inner._dbgHooked) {
+                    inner._dbgHooked = true;
+                    inner.addEventListener('message', (ev) => {
                         dbg.vncMsgs++;
                         const d = ev.data;
                         if (d && d.byteLength != null) dbg.vncBytes += d.byteLength;
                         else if (typeof d === 'string') dbg.vncBytes += d.length;
                     });
                 }
-            }
-        };
+            } catch (e) { /* internal API changed; VNC counters stay 0 */ }
+        }
 
         function rafLoop() { dbg.raf++; requestAnimationFrame(rafLoop); }
         requestAnimationFrame(rafLoop);
@@ -251,6 +253,7 @@
             rfb.addEventListener('connect', () => {
                 updateStatus('VNC conectado');
                 vncAuth.classList.remove('open');
+                hookVncSocket();
             });
             rfb.addEventListener('disconnect', (e) => {
                 const clean = e.detail && e.detail.clean;
