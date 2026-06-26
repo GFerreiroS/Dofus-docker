@@ -120,6 +120,11 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   container hostname (changes every run) and lives in the persisted volume, so it
   blocks Chromium after a rebuild ("profile in use by another computer").
   `entrypoint.sh` deletes it at boot.
+- Live video tuning: the web UI "Video" panel changes noVNC `qualityLevel`,
+  `compressionLevel`, and `scaleViewport` at runtime (no reconnect/rebuild),
+  persisted in `localStorage`. Higher quality = crisper but heavier/choppier.
+  Default `qualityLevel=6` (the smooth baseline). Resolution is server-side
+  (`RESOLUTION` in `.env`) and still needs a restart.
 - Debug HUD: the web UI has a perf overlay (toolbar "Debug" button or
   Ctrl+Shift+D) showing browser paint fps, VNC KB/s + msg/s, framebuffer size,
   audio KB/s, audio buffer ms, and cumulative underruns. Use it to localize chop:

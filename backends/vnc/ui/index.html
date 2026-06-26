@@ -117,6 +117,25 @@
             display: none;
         }
         #debug-overlay.open { display: block; }
+        #video-panel {
+            width: 280px;
+            background: #181825;
+            border-left: 1px solid #313244;
+            padding: 1rem;
+            display: none;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        #video-panel.open { display: flex; }
+        #video-panel h2 { margin: 0; font-size: 1rem; display: flex; align-items: center; justify-content: space-between; }
+        #video-panel label { font-size: 0.85rem; color: #a6adc8; }
+        #video-panel input[type=range] { width: 100%; }
+        #video-panel .hint { font-size: 0.75rem; color: #6c7086; }
+        #video-panel .close-btn {
+            background: transparent; border: none; color: #a6adc8;
+            font-size: 1.2rem; cursor: pointer; padding: 0; line-height: 1;
+        }
+        #video-panel .close-btn:hover { color: #f38ba8; }
     </style>
 </head>
 <body>
@@ -125,6 +144,7 @@
         <button id="audio-toggle">Activar audio nativo</button>
         <button id="mp3-toggle">Abrir stream MP3</button>
         <button id="reconnect">Reconectar VNC</button>
+        <button id="video-toggle">Video</button>
         <button id="debug-toggle">Debug</button>
         <span class="status" id="status">Conectando VNC...</span>
     </div>
@@ -142,6 +162,15 @@
             <label for="volume">Volumen</label>
             <input id="volume" type="range" min="0" max="1" step="0.05" value="0.8">
             <p id="audio-status">Desconectado</p>
+        </div>
+        <div id="video-panel">
+            <h2>Video <button class="close-btn" id="video-close">&times;</button></h2>
+            <label for="quality">Calidad: <span id="quality-val">6</span> (0–9)</label>
+            <input id="quality" type="range" min="0" max="9" step="1" value="6">
+            <label for="compression">Compresión: <span id="compression-val">2</span> (0–9)</label>
+            <input id="compression" type="range" min="0" max="9" step="1" value="2">
+            <label><input id="scale-fit" type="checkbox" checked> Escalar a la ventana</label>
+            <p class="hint">Se aplica al instante. Más calidad = más nítido pero menos fluido. Baja la calidad si va a tirones. (La resolución se cambia en .env y requiere reinicio.)</p>
         </div>
     </div>
 
@@ -196,6 +225,59 @@
         function rafLoop() { dbg.raf++; requestAnimationFrame(rafLoop); }
         requestAnimationFrame(rafLoop);
 
+        // ── Live video settings (client-side noVNC, no reconnect needed) ──
+        const videoToggle = document.getElementById('video-toggle');
+        const videoPanel = document.getElementById('video-panel');
+        const qualityInput = document.getElementById('quality');
+        const qualityVal = document.getElementById('quality-val');
+        const compressionInput = document.getElementById('compression');
+        const compressionVal = document.getElementById('compression-val');
+        const scaleFit = document.getElementById('scale-fit');
+
+        const videoSettings = {
+            quality: parseInt(localStorage.getItem('vnc.quality') ?? '6', 10),
+            compression: parseInt(localStorage.getItem('vnc.compression') ?? '2', 10),
+            scale: (localStorage.getItem('vnc.scale') ?? 'true') === 'true',
+        };
+        qualityInput.value = videoSettings.quality;
+        qualityVal.textContent = videoSettings.quality;
+        compressionInput.value = videoSettings.compression;
+        compressionVal.textContent = videoSettings.compression;
+        scaleFit.checked = videoSettings.scale;
+
+        function applyVideoSettings() {
+            if (!rfb) return;
+            rfb.qualityLevel = videoSettings.quality;
+            rfb.compressionLevel = videoSettings.compression;
+            rfb.scaleViewport = videoSettings.scale;
+        }
+
+        qualityInput.addEventListener('input', () => {
+            videoSettings.quality = parseInt(qualityInput.value, 10);
+            qualityVal.textContent = videoSettings.quality;
+            localStorage.setItem('vnc.quality', videoSettings.quality);
+            applyVideoSettings();
+        });
+        compressionInput.addEventListener('input', () => {
+            videoSettings.compression = parseInt(compressionInput.value, 10);
+            compressionVal.textContent = videoSettings.compression;
+            localStorage.setItem('vnc.compression', videoSettings.compression);
+            applyVideoSettings();
+        });
+        scaleFit.addEventListener('change', () => {
+            videoSettings.scale = scaleFit.checked;
+            localStorage.setItem('vnc.scale', videoSettings.scale);
+            applyVideoSettings();
+        });
+        videoToggle.addEventListener('click', () => {
+            const open = videoPanel.classList.toggle('open');
+            videoToggle.classList.toggle('active', open);
+        });
+        document.getElementById('video-close').addEventListener('click', () => {
+            videoPanel.classList.remove('open');
+            videoToggle.classList.remove('active');
+        });
+
         function toggleDebug() {
             const open = debugOverlay.classList.toggle('open');
             debugToggle.classList.toggle('active', open);
@@ -244,11 +326,9 @@
             }
 
             rfb.viewOnly = false;
-            rfb.scaleViewport = true;
             rfb.resizeSession = true;
-            // High quality for crisp text/UI (TigerVNC Tight encoding).
-            rfb.qualityLevel = 9;
-            rfb.compressionLevel = 2;
+            // Quality/compression/scale come from the live Video panel.
+            applyVideoSettings();
 
             rfb.addEventListener('connect', () => {
                 updateStatus('VNC conectado');
