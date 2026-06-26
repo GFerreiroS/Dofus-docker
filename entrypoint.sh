@@ -60,67 +60,41 @@ if [ -n "${VNC_PASSWORD}" ]; then
     su - dofus -c "/opt/scripts/kasmvnc-setpasswd.sh '${VNC_PASSWORD}'"
 fi
 
-# ── Enable/disable VNC server and gateway services based on backend ──
-# Deterministically set autostart for every program; only the ones a backend
-# needs are turned on. (audio-http, monitor, dbus are governed by their own
-# confs and stay as configured.)
+# ── Enable backend services from the backend registry ────────────────
+# The Core is backend-agnostic: it reads backends/registry/<backend>.env, which
+# declares PROGRAMS (the supervisor programs that backend needs). Adding a new
+# backend = drop a registry file + its supervisor conf; no edits here.
+# Core programs (dbus, pulseaudio, monitor, launcher) are always on.
 set_autostart() {  # $1=program, $2=true|false
-    sed -i "s/^autostart=.*/autostart=$2/" "/etc/supervisor/conf.d/$1.conf"
+    local f="/etc/supervisor/conf.d/$1.conf"
+    if [ ! -f "$f" ]; then
+        echo "[entrypoint] WARN: no supervisor conf for program '$1'"
+        return
+    fi
+    sed -i "s/^autostart=.*/autostart=$2/" "$f"
 }
 
+# Resolve backend aliases.
 case "${VNC_BACKEND}" in
-    kasmvnc)
-        echo "[entrypoint] Legacy KasmVNC backend (serves its own web UI on VNC_PORT)"
-        set_autostart kasmvnc true
-        set_autostart tigervnc false
-        set_autostart xorg false
-        set_autostart x11vnc false
-        set_autostart openbox false
-        set_autostart vnc-gateway false
-        set_autostart audio-ws false
-        set_autostart sunshine false
-        ;;
-    x11vnc|native|xorg)
-        echo "[entrypoint] Experimental Xorg-dummy + x11vnc backend + gateway + native audio"
-        set_autostart kasmvnc false
-        set_autostart tigervnc false
-        set_autostart xorg true
-        set_autostart x11vnc true
-        set_autostart openbox true
-        set_autostart vnc-gateway true
-        set_autostart audio-ws true
-        set_autostart sunshine false
-        ;;
-    sunshine|moonlight)
-        # GPU-encoded (VA-API) streaming for Moonlight clients. Reuses the
-        # shared Xorg-dummy + openbox + launcher (game via VirtualGL); Sunshine
-        # captures that display and handles its own audio, so the VNC gateway
-        # and audio servers are not needed.
-        echo "[entrypoint] Sunshine backend (GPU-encoded; connect with a Moonlight client)"
-        set_autostart kasmvnc false
-        set_autostart tigervnc false
-        set_autostart xorg true
-        set_autostart x11vnc false
-        set_autostart openbox true
-        set_autostart vnc-gateway false
-        set_autostart audio-ws false
-        set_autostart audio-http false
-        set_autostart sunshine true
-        ;;
-    tigervnc|*)
-        # Default. TigerVNC starts its own Xvnc + openbox-session; the game is
-        # GPU-accelerated separately via VirtualGL (Dofus is OpenGL).
-        echo "[entrypoint] TigerVNC backend + gateway + native audio (GPU via VirtualGL)"
-        set_autostart kasmvnc false
-        set_autostart tigervnc true
-        set_autostart xorg false
-        set_autostart x11vnc false
-        set_autostart openbox false
-        set_autostart vnc-gateway true
-        set_autostart audio-ws true
-        set_autostart sunshine false
-        ;;
+    native|xorg) VNC_BACKEND="x11vnc" ;;
+    moonlight)   VNC_BACKEND="sunshine" ;;
 esac
+
+REGISTRY_DIR="/opt/backends/registry"
+MANIFEST="${REGISTRY_DIR}/${VNC_BACKEND}.env"
+if [ ! -f "$MANIFEST" ]; then
+    echo "[entrypoint] Unknown VNC_BACKEND='${VNC_BACKEND}', falling back to tigervnc"
+    VNC_BACKEND="tigervnc"
+    MANIFEST="${REGISTRY_DIR}/tigervnc.env"
+fi
+# shellcheck disable=SC1090
+. "$MANIFEST"
+echo "[entrypoint] Backend: ${VNC_BACKEND} — ${DESC:-}"
+
+# Every backend-togglable program. Disable all, then enable this backend's set.
+TOGGLABLE="xorg openbox x11vnc tigervnc kasmvnc vnc-gateway audio-ws audio-http sunshine"
+for _p in $TOGGLABLE; do set_autostart "$_p" false; done
+for _p in ${PROGRAMS:-}; do set_autostart "$_p" true; done
 
 if [ "${ENABLE_GPU}" != "false" ] && [ "${ENABLE_GPU}" != "none" ] && [ -c /dev/dri/renderD128 ]; then
     echo "[entrypoint] GPU render node present — game will run under VirtualGL (vglrun -d egl0)"
