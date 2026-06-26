@@ -102,6 +102,21 @@
             border-radius: 4px;
         }
         #vnc-auth label { font-size: 0.85rem; color: #a6adc8; }
+        #debug-overlay {
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            z-index: 10;
+            background: rgba(0, 0, 0, 0.65);
+            color: #a6e3a1;
+            font: 12px/1.45 ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+            padding: 8px 10px;
+            border-radius: 6px;
+            white-space: pre;
+            pointer-events: none;
+            display: none;
+        }
+        #debug-overlay.open { display: block; }
     </style>
 </head>
 <body>
@@ -110,10 +125,11 @@
         <button id="audio-toggle">Activar audio nativo</button>
         <button id="mp3-toggle">Abrir stream MP3</button>
         <button id="reconnect">Reconectar VNC</button>
+        <button id="debug-toggle">Debug</button>
         <span class="status" id="status">Conectando VNC...</span>
     </div>
     <div id="main">
-        <div id="vnc-screen"></div>
+        <div id="vnc-screen"><div id="debug-overlay"></div></div>
         <div id="vnc-auth">
             <h2>Contraseña VNC</h2>
             <label for="vnc-password">Introduce la contraseña de TigerVNC:</label>
@@ -148,6 +164,60 @@
         let ws = null;
         let audioCtx = null;
         let audioWorkletNode = null;
+
+        // ── Debug overlay ────────────────────────────────────────────
+        const debugOverlay = document.getElementById('debug-overlay');
+        const debugToggle = document.getElementById('debug-toggle');
+        const dbg = {
+            vncBytes: 0, vncMsgs: 0, audioBytes: 0, audioMsgs: 0,
+            underruns: 0, fillFrames: 0, raf: 0, lastT: performance.now(),
+        };
+
+        // noVNC creates its own WebSocket internally, so wrap the global one to
+        // observe VNC traffic. We only add a passive listener for the websockify
+        // socket; noVNC's own handlers and behaviour are unaffected.
+        const NativeWebSocket = window.WebSocket;
+        window.WebSocket = class extends NativeWebSocket {
+            constructor(url, protocols) {
+                super(url, protocols);
+                if (typeof url === 'string' && url.indexOf('/websockify') !== -1) {
+                    this.addEventListener('message', (ev) => {
+                        dbg.vncMsgs++;
+                        const d = ev.data;
+                        if (d && d.byteLength != null) dbg.vncBytes += d.byteLength;
+                        else if (typeof d === 'string') dbg.vncBytes += d.length;
+                    });
+                }
+            }
+        };
+
+        function rafLoop() { dbg.raf++; requestAnimationFrame(rafLoop); }
+        requestAnimationFrame(rafLoop);
+
+        function toggleDebug() {
+            const open = debugOverlay.classList.toggle('open');
+            debugToggle.classList.toggle('active', open);
+        }
+        debugToggle.addEventListener('click', toggleDebug);
+
+        setInterval(() => {
+            const now = performance.now();
+            const dt = Math.max(0.001, (now - dbg.lastT) / 1000);
+            const cv = vncScreen.querySelector('canvas');
+            const size = cv ? (cv.width + 'x' + cv.height) : '-';
+            const fillMs = dbg.fillFrames / 44100 * 1000;
+            debugOverlay.textContent =
+                'browser paint : ' + (dbg.raf / dt).toFixed(0) + ' fps\n' +
+                'VNC in        : ' + (dbg.vncBytes / 1024 / dt).toFixed(0) + ' KB/s  '
+                                   + (dbg.vncMsgs / dt).toFixed(0) + ' msg/s\n' +
+                'VNC fb size   : ' + size + '\n' +
+                'audio in      : ' + (dbg.audioBytes / 1024 / dt).toFixed(0) + ' KB/s  '
+                                   + (dbg.audioMsgs / dt).toFixed(0) + ' msg/s\n' +
+                'audio buffer  : ' + fillMs.toFixed(0) + ' ms\n' +
+                'audio underrun: ' + dbg.underruns + ' total';
+            dbg.vncBytes = dbg.vncMsgs = dbg.audioBytes = dbg.audioMsgs = dbg.raf = 0;
+            dbg.lastT = now;
+        }, 1000);
 
         function updateStatus(msg) {
             status.textContent = msg;
@@ -261,6 +331,8 @@
 
             ws.onmessage = (event) => {
                 if (!(event.data instanceof ArrayBuffer)) return;
+                dbg.audioBytes += event.data.byteLength;
+                dbg.audioMsgs++;
                 playPcmChunk(new Int16Array(event.data));
             };
 
@@ -341,6 +413,10 @@
                         const ch = this.channels;
                         const n = output[0].length;
                         let avail = this._avail();
+                        this._tick = (this._tick || 0) + 1;
+                        if (this._tick % 16 === 0) {
+                            this.port.postMessage({ type: 'stats', fillFrames: avail / ch });
+                        }
                         if (!this.started) {
                             if (avail >= this.preBuffer) this.started = true;
                             else {
@@ -382,6 +458,11 @@
                 numberOfOutputs: 1,
                 outputChannelCount: [2],
             });
+            audioWorkletNode.port.onmessage = (e) => {
+                if (!e.data) return;
+                if (e.data.type === 'underrun') dbg.underruns++;
+                else if (e.data.type === 'stats') dbg.fillFrames = e.data.fillFrames;
+            };
             audioWorkletNode.connect(audioCtx.destination);
             URL.revokeObjectURL(workletUrl);
         }
@@ -440,6 +521,11 @@
             if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
                 e.preventDefault();
                 pasteLocalClipboardToServer();
+            }
+            // Ctrl+Shift+D toggles the debug overlay
+            if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+                e.preventDefault();
+                toggleDebug();
             }
         });
 

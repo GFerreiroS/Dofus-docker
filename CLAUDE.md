@@ -120,6 +120,11 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   container hostname (changes every run) and lives in the persisted volume, so it
   blocks Chromium after a rebuild ("profile in use by another computer").
   `entrypoint.sh` deletes it at boot.
+- Debug HUD: the web UI has a perf overlay (toolbar "Debug" button or
+  Ctrl+Shift+D) showing browser paint fps, VNC KB/s + msg/s, framebuffer size,
+  audio KB/s, audio buffer ms, and cumulative underruns. Use it to localize chop:
+  low VNC msg/s = server-side encode/render bottleneck; low browser paint fps =
+  client GPU/CPU; growing underruns = audio starvation.
 - Framerate: capped to a steady 60 fps via `VGL_FPS=60` (set in
   `ankama-launcher.sh`). Without it VirtualGL frame-spoils to the GPU's uncapped
   rate → jittery framerate. Tune via the `VGL_FPS` env if needed.
