@@ -53,17 +53,35 @@ optionally opens `/audio-ws` for native PCM audio.
 Three selectable backends via `VNC_BACKEND`. `entrypoint.sh` deterministically
 toggles supervisor `autostart` per backend (see the `set_autostart` switch).
 
-| Backend (`VNC_BACKEND`) | Files | Image quality | GPU for the game | Status |
+| Backend (`VNC_BACKEND`) | Client | Files | GPU for the game | Status |
 |---|---|---|---|---|
-| **`tigervnc`** (DEFAULT) | `tigervnc.conf`, `backends/vnc/tigervnc/start.sh` | Crisp (Tight) | **Yes — via VirtualGL** (`vglrun -d egl0`, OpenGL) | Active default |
-| **`kasmvnc`** | `kasmvnc.conf`, `backends/vnc/kasmvnc/start.sh` | Lossy (can look pixelated/blurry) | Yes — `-hw3d` DRI3 | Selectable; serves its own web UI on `VNC_PORT` (no gateway) |
-| **`x11vnc`** / `native` | `start-xorg/x11vnc/openbox.sh` | Heavier scraping | Via VirtualGL | Experimental (was the fixed "black/squared" path) |
+| **`tigervnc`** (DEFAULT) | browser | `tigervnc.conf`, `backends/vnc/tigervnc/start.sh` | **Yes — via VirtualGL** (`vglrun -d egl0`, OpenGL) | Active default; crisp Tight encoding |
+| **`kasmvnc`** | browser | `kasmvnc.conf`, `backends/vnc/kasmvnc/start.sh` | Yes — `-hw3d` DRI3 | Own web UI on `VNC_PORT` (no gateway); lossy |
+| **`x11vnc`** / `native` | browser | `start-xorg/x11vnc/openbox.sh` | Via VirtualGL | Experimental (was the fixed "black/squared" path) |
+| **`sunshine`** | **Moonlight app** | `sunshine.conf`, `backends/sunshine/` | Via VirtualGL; **GPU-encoded stream** (VA-API) | GPU H.264/HEVC, low latency. UNTESTED — see below |
 
 How it fits together for `tigervnc`: TigerVNC runs its own `Xvnc` + `openbox-session`
 and serves RFB on `RFB_PORT`; the **gateway** (`vnc-gateway`) serves the web UI on
 `VNC_PORT` and proxies `/websockify` ⇄ RFB. The game gets the GPU via **VirtualGL**,
 which interposes its OpenGL calls onto the EGL render node — independent of the
 (software) Xvnc display. `kasmvnc` bypasses the gateway and serves directly.
+
+`sunshine` reuses the shared **Xorg-dummy + openbox + launcher** (game via VirtualGL)
+and captures that X11 display, encoding it on the **GPU (VA-API)** and streaming via
+the Moonlight protocol — no browser, no gateway. `entrypoint.sh` enables
+xorg+openbox+sunshine and disables the VNC gateway/audio servers (Sunshine does its
+own audio capture from `dofus_null`). Audio: a dedicated `pulseaudio` supervisor
+program (`scripts/start-pulse.sh`) now starts PulseAudio + the `dofus_null` sink for
+**all** backends; the VNC audio servers reuse it instead of starting their own.
+
+### Sunshine — NOT yet tested on hardware (added this session)
+Needs verification on the real machine: (1) the `.deb` URL/version in the Dockerfile
+(`SUNSHINE_DEB_URL`, uses GitHub `latest`); (2) first run requires creating admin
+credentials at `https://<host>:47990`, then pairing Moonlight with a PIN;
+(3) **input** (keyboard/mouse) needs `/dev/uinput` — uncomment the device + `input`
+group in `docker-compose.yml` after `modprobe uinput` on the host; (4) confirm
+VA-API encode actually engages (else set `encoder = software` in
+`~/.config/sunshine/sunshine.conf`).
 
 ### Decision (maintainer, 2026-06-26) — IMPLEMENTED
 - **Default = TigerVNC + VirtualGL.** Chosen because the maintainer finds KasmVNC's

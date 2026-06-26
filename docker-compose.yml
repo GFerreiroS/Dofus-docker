@@ -6,6 +6,16 @@ services:
       - "${VNC_PORT:-8080}:${VNC_PORT:-8080}"
       - "${MONITOR_PORT:-5000}:${MONITOR_PORT:-5000}"
       - "${AUDIO_PORT:-3000}:${AUDIO_PORT:-3000}"
+      # ── Sunshine backend (VNC_BACKEND=sunshine), for Moonlight clients ──
+      - "47984:47984/tcp"
+      - "47989:47989/tcp"
+      - "47990:47990/tcp" # Sunshine web UI (pairing / credentials)
+      - "48010:48010/tcp"
+      - "47998:47998/udp"
+      - "47999:47999/udp"
+      - "48000:48000/udp"
+      - "48002:48002/udp"
+      - "48010:48010/udp"
     environment:
       - RESOLUTION=${RESOLUTION:-1920x1080}
       - DISPLAY_NUM=${DISPLAY_NUM:-0}
@@ -43,9 +53,13 @@ services:
     # y descomenta devices/group_add, ajustando los GIDs a tu host.
     devices:
       - /dev/dri:/dev/dri
+      # Sunshine needs /dev/uinput to inject Moonlight keyboard/mouse input.
+      # Uncomment after `sudo modprobe uinput` on the host (and ensure it exists).
+      # - /dev/uinput:/dev/uinput
     group_add:
       - "983" # video
       - "987" # render
+      # - "INPUT_GID" # group owning /dev/uinput on the host (getent group input)
     cap_add:
       - SYS_ADMIN  # Required for Chromium/Electron sandbox inside Docker
       - SYS_RAWIO  # For DRM/GPU access

@@ -78,6 +78,7 @@ case "${VNC_BACKEND}" in
         set_autostart openbox false
         set_autostart vnc-gateway false
         set_autostart audio-ws false
+        set_autostart sunshine false
         ;;
     x11vnc|native|xorg)
         echo "[entrypoint] Experimental Xorg-dummy + x11vnc backend + gateway + native audio"
@@ -88,6 +89,23 @@ case "${VNC_BACKEND}" in
         set_autostart openbox true
         set_autostart vnc-gateway true
         set_autostart audio-ws true
+        set_autostart sunshine false
+        ;;
+    sunshine|moonlight)
+        # GPU-encoded (VA-API) streaming for Moonlight clients. Reuses the
+        # shared Xorg-dummy + openbox + launcher (game via VirtualGL); Sunshine
+        # captures that display and handles its own audio, so the VNC gateway
+        # and audio servers are not needed.
+        echo "[entrypoint] Sunshine backend (GPU-encoded; connect with a Moonlight client)"
+        set_autostart kasmvnc false
+        set_autostart tigervnc false
+        set_autostart xorg true
+        set_autostart x11vnc false
+        set_autostart openbox true
+        set_autostart vnc-gateway false
+        set_autostart audio-ws false
+        set_autostart audio-http false
+        set_autostart sunshine true
         ;;
     tigervnc|*)
         # Default. TigerVNC starts its own Xvnc + openbox-session; the game is
@@ -100,6 +118,7 @@ case "${VNC_BACKEND}" in
         set_autostart openbox false
         set_autostart vnc-gateway true
         set_autostart audio-ws true
+        set_autostart sunshine false
         ;;
 esac
 

@@ -121,6 +121,15 @@ RUN mkdir -p /opt/backends/vnc/novnc \
     && mv /tmp/noVNC-${NOVNC_VERSION}/* /opt/backends/vnc/novnc/ \
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-${NOVNC_VERSION}
 
+# ── Sunshine (GPU-encoded streaming backend; connect with Moonlight) ─
+# NOTE: verify the asset name/version if the build fails — override SUNSHINE_DEB_URL.
+ARG SUNSHINE_DEB_URL="https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine-debian-bookworm-amd64.deb"
+RUN wget -q "${SUNSHINE_DEB_URL}" -O /tmp/sunshine.deb \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends /tmp/sunshine.deb \
+    && rm -f /tmp/sunshine.deb \
+    && rm -rf /var/lib/apt/lists/*
+
 # ── Directories ──────────────────────────────────────────────────────
 RUN mkdir -p /home/dofus/.vnc /opt/scripts /opt/ankama-launcher /run/dbus \
     && chown -R dofus:dofus /home/dofus
@@ -145,6 +154,7 @@ COPY scripts/setup-gpu.sh /opt/scripts/setup-gpu.sh
 COPY scripts/start-xorg.sh /opt/scripts/start-xorg.sh
 COPY scripts/start-x11vnc.sh /opt/scripts/start-x11vnc.sh
 COPY scripts/start-openbox.sh /opt/scripts/start-openbox.sh
+COPY scripts/start-pulse.sh /opt/scripts/start-pulse.sh
 COPY scripts/ankama-launcher.sh /usr/local/bin/ankama-launcher
 COPY scripts/ankama-launcher.desktop /usr/share/applications/ankama-launcher.desktop
 COPY scripts/healthcheck.sh /opt/scripts/healthcheck.sh
@@ -153,7 +163,7 @@ RUN chmod +x /home/dofus/.vnc/xstartup /entrypoint.sh \
     /opt/scripts/kasmvnc-setpasswd.sh /opt/scripts/tigervnc-setpasswd.sh \
     /opt/scripts/start-dbus.sh \
     /opt/scripts/setup-gpu.sh \
-    /opt/scripts/start-xorg.sh /opt/scripts/start-x11vnc.sh /opt/scripts/start-openbox.sh /usr/local/bin/ankama-launcher /opt/scripts/healthcheck.sh \
+    /opt/scripts/start-xorg.sh /opt/scripts/start-x11vnc.sh /opt/scripts/start-openbox.sh /opt/scripts/start-pulse.sh /usr/local/bin/ankama-launcher /opt/scripts/healthcheck.sh \
     && chown -R dofus:dofus /home/dofus/.vnc
 
 # ── Default VNC password (change at runtime with VNC_PASSWORD) ───────
@@ -182,7 +192,8 @@ RUN chown -R dofus:dofus /opt/backends \
     /opt/backends/vnc/audio/websocket_audio.py \
     /opt/backends/vnc/audio/http_audio.py \
     /opt/backends/vnc/audio/pulse.py \
-    /opt/backends/vnc/gateway/gateway.py
+    /opt/backends/vnc/gateway/gateway.py \
+    /opt/backends/sunshine/start.sh
 
 # ── Supervisor configuration ─────────────────────────────────────────
 COPY scripts/supervisor/supervisord.conf /etc/supervisor/supervisord.conf
@@ -193,7 +204,9 @@ RUN mkdir -p /var/log/supervisor /var/run
 COPY scripts/healthcheck.sh /opt/scripts/healthcheck.sh
 RUN chmod +x /opt/scripts/healthcheck.sh
 
-EXPOSE 8080 5000 3000 3001
+# 8080 VNC web, 5000 monitor, 3000/3001 audio.
+# Sunshine: 47984/47989/47990(web UI)/48010 tcp, 47998-48000/48002/48010 udp.
+EXPOSE 8080 5000 3000 3001 47984 47989 47990 48010 47998/udp 47999/udp 48000/udp 48002/udp 48010/udp
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD /opt/scripts/healthcheck.sh
