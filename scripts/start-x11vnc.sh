@@ -22,4 +22,4 @@ exec x11vnc \
     -nopw \
     -noxdamage \
     -threads \
-    -noshm -noshm
+    -noshm
