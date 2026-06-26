@@ -1,13 +1,14 @@
 #!/bin/bash
 set -e
 
+DISPLAY_NUM="${DISPLAY_NUM:-0}"
 RESOLUTION="${RESOLUTION:-1920x1080}"
 RES_W="${RESOLUTION%x*}"
 RES_H="${RESOLUTION#*x}"
 REFRESH="${REFRESH:-60}"
 MODE_NAME="${RES_W}x${RES_H}"
 
-echo "[xorg] Starting Xorg with dummy driver on :0 (${RES_W}x${RES_H}@${REFRESH})..."
+echo "[xorg] Starting Xorg with dummy driver on :${DISPLAY_NUM} (${RES_W}x${RES_H}@${REFRESH})..."
 
 # The dummy driver only exposes a handful of built-in modes; without an
 # explicit Modeline matching the requested resolution it silently falls back
@@ -61,7 +62,7 @@ XORGCONF
 
 echo "[xorg] Config written to /etc/X11/xorg.conf.dummy"
 
-exec /usr/bin/Xorg :0 \
+exec /usr/bin/Xorg ":${DISPLAY_NUM}" \
     -config /etc/X11/xorg.conf.dummy \
     -noreset \
     -novtswitch \

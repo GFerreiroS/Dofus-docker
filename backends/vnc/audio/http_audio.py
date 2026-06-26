@@ -15,7 +15,7 @@ from queue import Queue
 
 from flask import Flask, Response, render_template
 
-from pulse import SAMPLE_RATE, setup
+from pulse import PULSE_SINK_NAME, SAMPLE_RATE, setup
 
 app = Flask(__name__)
 
