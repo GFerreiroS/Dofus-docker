@@ -48,10 +48,23 @@ Browser flow: user opens `http://host:VNC_PORT/` → `backends/vnc/ui/index.html
 loads noVNC, connects `/websockify` (gateway proxies WebSocket ⇄ RFB TCP), and
 optionally opens `/audio-ws` for native PCM audio.
 
-## VNC backends
+## Setup / backend selection
 
-Three selectable backends via `VNC_BACKEND`. `entrypoint.sh` deterministically
-toggles supervisor `autostart` per backend (see the `set_autostart` switch).
+`./setup.sh` is the entry point: it lists backends from `backends/registry/*.env`,
+asks for backend + resolution + password, auto-detects host GPU/group-GIDs/uinput,
+writes `.env`, and generates `docker-compose.override.yml` (gitignored, host-specific).
+`docker-compose.yml` is a **pure template** — no host-specific values; the override
+supplies `/dev/dri`, group GIDs, NVIDIA `deploy`, and `/dev/uinput` (sunshine).
+
+## VNC backends (layered / registry-driven)
+
+Backends are **pluggable**: each is declared in `backends/registry/<name>.env`
+(`DESC`, `CLIENT`, `PROGRAMS`). `entrypoint.sh` is backend-agnostic — it sources the
+selected manifest, disables all togglable supervisor programs, then enables that
+backend's `PROGRAMS`. Core programs (dbus, pulseaudio, monitor, launcher) are always
+on. **Adding a backend = drop a registry `.env` + its supervisor conf + scripts; no
+entrypoint edits.** Aliases: `native`/`xorg`→`x11vnc`, `moonlight`→`sunshine`;
+unknown→`tigervnc`.
 
 | Backend (`VNC_BACKEND`) | Client | Files | GPU for the game | Status |
 |---|---|---|---|---|
@@ -211,8 +224,9 @@ VA-API encode actually engages (else set `encoder = software` in
 
 ## Working in this repo
 
-- Build/run: `docker compose build && docker compose up -d`; after Dockerfile
-  changes use `--no-cache`. Web UI at `http://localhost:8080`.
+- First-time / backend change: `./setup.sh` (writes `.env` + override), or edit
+  `.env` directly. Build/run: `docker compose up -d --build`; after big Dockerfile
+  changes use `--no-cache`. Web UI at `http://localhost:8080` (browser backends).
 - Inspect services: `docker exec dofus supervisorctl status`.
 - This is a solo project; commits go straight to `main`. End commit messages with
   the `Co-Authored-By` trailer.

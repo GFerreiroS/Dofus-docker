@@ -39,30 +39,13 @@ services:
       - dofus_home:/home/dofus
     shm_size: "2gb"
     restart: unless-stopped
-    # ── GPU passthrough (NVIDIA) ───────────────────────────────────────
-    # Requiere NVIDIA Container Toolkit en el host.
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: 1
-    #           capabilities: [gpu]
-    # ── GPU passthrough (AMD/Intel) ────────────────────────────────────
-    # Si tu host tiene GPU AMD/Intel, comenta el bloque NVIDIA de arriba
-    # y descomenta devices/group_add, ajustando los GIDs a tu host.
-    devices:
-      - /dev/dri:/dev/dri
-      # Sunshine needs /dev/uinput to inject Moonlight keyboard/mouse input.
-      # Uncomment after `sudo modprobe uinput` on the host (and ensure it exists).
-      # - /dev/uinput:/dev/uinput
-    group_add:
-      - "983" # video
-      - "987" # render
-      # - "INPUT_GID" # group owning /dev/uinput on the host (getent group input)
     cap_add:
-      - SYS_ADMIN  # Required for Chromium/Electron sandbox inside Docker
-      - SYS_RAWIO  # For DRM/GPU access
+      - SYS_ADMIN  # Chromium/Electron sandbox inside Docker
+      - SYS_RAWIO  # DRM/GPU access
+    # NOTE: this file is a pure template — no host-specific values.
+    # GPU devices (/dev/dri), host group GIDs (video/render), and /dev/uinput
+    # for Sunshine input are machine-specific. Run ./setup.sh to generate
+    # docker-compose.override.yml for your host (Docker Compose auto-merges it).
 
 volumes:
   dofus_home:
