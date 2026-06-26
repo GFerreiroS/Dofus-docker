@@ -13,6 +13,21 @@ The desktop and game audio are streamed to the browser. Optional GPU
 acceleration. Target host: Linux with an **AMD Radeon RX 6950 XT** (the
 maintainer's machine); NVIDIA/Intel are documented but less tested.
 
+The project's only goal is playing **Dofus** (Unity engine, `6000.3.3f1`).
+
+## Graphics API — Dofus uses OpenGL, NOT Vulkan (verified 2026-06-26)
+
+Confirmed from the live runtime log
+(`~/.config/zaap/gamesLogs/dofus-dofus3/dofus.*.log`): Dofus on Linux creates an
+**OpenGL 4.6 Core** device via Mesa/radeonsi — `OPENGL LOG: Creating OpenGL 4.6
+graphics device`, `GLES: 0`, zero "vulkan" mentions. `boot.config` forces no API
+and `zaap-start.sh` passes no `-force-vulkan`/`-force-glcore`.
+
+**Consequence:** the prior migration to Xorg-dummy + x11vnc "for DRI3/Vulkan
+support" was unnecessary. OpenGL is exactly what **VirtualGL** accelerates and
+what **KasmVNC `-hw3d`** already accelerated on this GPU (roadmap Phase 5). Vulkan
+presentation / "host holds DRM master" is a non-issue for this project.
+
 ## High-level architecture
 
 ```
@@ -117,8 +132,9 @@ say `tigervnc`, `.env` says `native`, `backend.sh`/`kasmvnc/start.sh` say `kasmv
 
 - Backend layer inconsistency (see table above): orphaned TigerVNC + `backend.sh`,
   mismatched `VNC_BACKEND` defaults. Decide a single default + wire GPU.
-- Vulkan presentation under the dummy/x11vnc path is unresolved (host holds DRM
-  master). OpenGL via VirtualGL/KasmVNC-hw3d is the realistic GPU route.
+- ~~Vulkan presentation unresolved~~ — moot: Dofus uses OpenGL (see above). The
+  GPU route is OpenGL via VirtualGL or KasmVNC-hw3d. Recommend re-defaulting to
+  KasmVNC-hw3d (proven on this GPU) and dropping the x11vnc+dummy experiment.
 - `--single-process` Electron flag — replace with proper supervision.
 
 ## Working in this repo
