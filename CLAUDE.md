@@ -172,6 +172,25 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   Harmless; clean up or wire it into the backend interface later.
 - `scripts/wrap-launcher.py` is now unused (launcher execs zaap directly).
 
+## Roadmap / future work (from opencode.md "TODO")
+
+- **Sunshine + Moonlight backend** — replace/augment VNC with Sunshine, which
+  GPU-encodes the session (NVENC/AMF/VA-API) for low latency. Needs the Moonlight
+  client (not a browser). The real ceiling-breaker for smooth gameplay.
+- **WebRTC backend** — browser-based GPU-encoded streaming (e.g. Selkies-GStreamer
+  style): smooth *and* stays in the browser. Bigger build than Sunshine.
+- **Software-rendering performance** — make it playable without a GPU
+  (swiftshader/llvmpipe/VA-API tuning).
+- **ARM64 via box64** (low priority) — run on Raspberry Pi / Radxa O6N / Apple
+  Silicon by emulating the x86_64 launcher + Dofus. Needs multi-arch Dockerfile.
+  NOTE: opencode.md frames this around routing Dofus's *Vulkan* to the native GPU,
+  but Dofus on Linux uses **OpenGL** (verified) — so the GL/box64 path applies.
+- **Layered architecture refactor** — common `Backend { start, stop, healthcheck,
+  config }` interface so Core (launcher/X11/audio/GPU/monitor) is backend-agnostic
+  and switching backends is one env var. (`backends/vnc/backend.sh` is a stub
+  toward this; currently orphaned.) Proposed tree: `core/` + `backends/{tigervnc,
+  kasmvnc,sunshine,webrtc}/` + `config/ scripts/ docker/ docs/`.
+
 ## Working in this repo
 
 - Build/run: `docker compose build && docker compose up -d`; after Dockerfile
