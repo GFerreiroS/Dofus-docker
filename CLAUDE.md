@@ -102,10 +102,11 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
 - The dummy Xorg driver **needs an explicit `Modeline`** matching the virtual
   framebuffer, or it falls back to a small mode and VNC shows a small image on a
   black field. `start-xorg.sh` now generates one via `cvt`.
-- Electron flags: launcher runs `--no-sandbox --disable-gpu --single-process`.
-  `--single-process` is a known-unstable workaround for supervisor restart
-  detection — flagged for replacement (maintainer agreed to investigate). The
-  game's GPU accel is meant to come from wrapping the game binary with `vglrun`.
+- Electron flags: launcher runs `--no-sandbox --disable-setuid-sandbox
+  --disable-dev-shm-usage --disable-gpu`. **Do not add `--single-process`** — it
+  crashes the launcher right after the main window opens (supervisor then marks it
+  FATAL "Exited too quickly"). The launcher uses `--disable-gpu`; the game's GPU
+  accel comes from wrapping the game (via the launcher) with `vglrun`.
 - GPU device access needs the container user in the host's `video`/`render`
   groups — `docker-compose.yml` hardcodes host GIDs `983`/`987` (RX 6950 XT host)
   and adds `SYS_ADMIN`/`SYS_RAWIO` caps. **Not portable** — adjust per host.
@@ -134,7 +135,7 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   `Renderer:` line shows the AMD GPU when run in-container) and measure FPS.
 - `backends/vnc/backend.sh` is still orphaned (supervisor calls programs directly).
   Harmless; clean up or wire it into the backend interface later.
-- `--single-process` Electron flag — replace with proper supervision.
+- `scripts/wrap-launcher.py` is now unused (launcher execs zaap directly).
 
 ## Working in this repo
 

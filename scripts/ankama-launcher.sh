@@ -49,10 +49,13 @@ else
     echo "[launcher] No usable GPU (ENABLE_GPU=${ENABLE_GPU}) — software rendering (llvmpipe)"
 fi
 
-# Launch Ankama Launcher
+# Launch Ankama Launcher.
+# NOTE: do NOT use --single-process. Chromium's single-process mode is
+# unmaintained and crashes the launcher right after the main window opens
+# ("Exited too quickly" -> supervisor FATAL). Normal multi-process Electron
+# keeps the main process in the foreground, which supervisor tracks correctly.
 exec "${VGL_PREFIX[@]}" /opt/ankama-launcher-extracted/zaap \
     --no-sandbox \
     --disable-setuid-sandbox \
     --disable-dev-shm-usage \
-    --disable-gpu \
-    --single-process
+    --disable-gpu
