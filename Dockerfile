@@ -53,7 +53,7 @@ ENV BROWSER=/usr/local/bin/chromium
 # default Docker container. Provide a wrapper that disables the sandbox and
 # a .desktop entry so xdg-open / the launcher use it automatically.
 RUN mkdir -p /usr/local/bin /usr/share/applications && \
-    printf '#!/bin/bash\nexec /usr/bin/chromium --no-sandbox --disable-setuid-sandbox "$@"\n' \
+    printf '#!/bin/bash\n# Strip VirtualGL interposition inherited from the vglrun-wrapped launcher;\n# Chromium does its own GPU handling and crashes under the VGL faker.\nunset LD_PRELOAD VGL_DISPLAY VGL_READBACK VGL_FPS\nexec /usr/bin/chromium --no-sandbox --disable-setuid-sandbox "$@"\n' \
     > /usr/local/bin/chromium && \
     chmod +x /usr/local/bin/chromium && \
     printf '[Desktop Entry]\nName=Chromium\nExec=/usr/local/bin/chromium %%u\nType=Application\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n' \

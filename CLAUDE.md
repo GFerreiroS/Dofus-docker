@@ -111,7 +111,11 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   groups — `docker-compose.yml` hardcodes host GIDs `983`/`987` (RX 6950 XT host)
   and adds `SYS_ADMIN`/`SYS_RAWIO` caps. **Not portable** — adjust per host.
 - Chromium/launcher require `--no-sandbox` in Docker; `/usr/local/bin/chromium`
-  is a wrapper that adds it.
+  is a wrapper that adds it and strips inherited VirtualGL `LD_PRELOAD`.
+- Launcher login (OAuth/2FA/captcha) opens an external URL via `xdg-open`.
+  `ankama-launcher.sh` must export `BROWSER=/usr/local/bin/chromium` and write
+  `~/.config/mimeapps.list` mapping http(s) → `chromium.desktop`, or the login
+  button does nothing (no browser opens).
 - CI: `.github/workflows/docker-build.yml` builds, smoke-tests, and pushes to
   Docker Hub (needs `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets).
 

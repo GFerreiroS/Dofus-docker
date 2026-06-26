@@ -33,6 +33,23 @@ done
 eval "$(dbus-launch --sh-syntax --exit-with-session)"
 export DBUS_SESSION_BUS_ADDRESS
 
+# ── Default browser for the launcher's login (OAuth / 2FA / captcha) ──
+# zaap opens external login URLs via xdg-open. Under openbox (no desktop
+# environment) xdg-open honors $BROWSER; the mimeapps.list maps http(s) to the
+# Chromium .desktop entry as a fallback. /usr/local/bin/chromium is the
+# no-sandbox wrapper required inside Docker.
+if [ -x /usr/local/bin/chromium ]; then
+    export BROWSER=/usr/local/bin/chromium
+    mkdir -p /home/dofus/.config
+    cat > /home/dofus/.config/mimeapps.list <<'EOF'
+[Default Applications]
+x-scheme-handler/http=chromium.desktop
+x-scheme-handler/https=chromium.desktop
+x-scheme-handler/about=chromium.desktop
+x-scheme-handler/unknown=chromium.desktop
+EOF
+fi
+
 # ── GPU acceleration via VirtualGL ───────────────────────────────────
 # Dofus (Unity) renders with OpenGL on Linux, so VirtualGL is the right tool:
 # it interposes the game's GL calls and renders them on the GPU via the EGL
