@@ -39,7 +39,7 @@ supervisord (PID 1)
 ├── audio-ws        ffmpeg captures PulseAudio sink -> PCM over WebSocket
 ├── audio-http      legacy ffmpeg -> MP3 over HTTP (/stream.mp3)
 ├── monitor         Flask psutil dashboard on :5000
-└── launcher        Ankama Launcher (on-demand; game wrapped in vglrun for GPU)
+└── launcher        Ankama Launcher (autostarts at boot; game wrapped in vglrun for GPU)
 ```
 (`xorg`/`x11vnc`/`openbox` programs are used only by the experimental `x11vnc`
 backend; `kasmvnc` is used only by the `kasmvnc` backend.)

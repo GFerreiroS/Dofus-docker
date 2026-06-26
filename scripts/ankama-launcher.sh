@@ -13,6 +13,22 @@ chown "$(id -u)":"$(id -g)" "/run/user/${USER_ID}" 2>/dev/null || true
 # Route the game's audio to the virtual sink captured by the audio server
 export PULSE_SINK=dofus_null
 
+# ── Wait for the X display to be ready ───────────────────────────────
+# When started automatically by supervisor at boot, the VNC server (Xvnc /
+# Xorg) may not be up yet. Wait for its socket so zaap doesn't fail on a
+# missing DISPLAY and crash-loop.
+export DISPLAY="${DISPLAY:-:${DISPLAY_NUM:-1}}"
+DISP_NUM="${DISPLAY#:}"
+DISP_NUM="${DISP_NUM%%.*}"
+echo "[launcher] Waiting for X display :${DISP_NUM}..."
+for _ in $(seq 1 120); do
+    if [ -S "/tmp/.X11-unix/X${DISP_NUM}" ]; then
+        echo "[launcher] X display :${DISP_NUM} is ready"
+        break
+    fi
+    sleep 0.5
+done
+
 # Start DBus session bus
 eval "$(dbus-launch --sh-syntax --exit-with-session)"
 export DBUS_SESSION_BUS_ADDRESS
