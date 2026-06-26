@@ -87,14 +87,20 @@ own audio capture from `dofus_null`). Audio: a dedicated `pulseaudio` supervisor
 program (`scripts/start-pulse.sh`) now starts PulseAudio + the `dofus_null` sink for
 **all** backends; the VNC audio servers reuse it instead of starting their own.
 
-### Sunshine — NOT yet tested on hardware (added this session)
-Needs verification on the real machine: (1) the `.deb` URL/version in the Dockerfile
-(`SUNSHINE_DEB_URL`, uses GitHub `latest`); (2) first run requires creating admin
-credentials at `https://<host>:47990`, then pairing Moonlight with a PIN;
-(3) **input** (keyboard/mouse) needs `/dev/uinput` — uncomment the device + `input`
-group in `docker-compose.yml` after `modprobe uinput` on the host; (4) confirm
-VA-API encode actually engages (else set `encoder = software` in
-`~/.config/sunshine/sunshine.conf`).
+### Sunshine — VA-API GPU encode CONFIRMED on RX 6950 XT (2026-06-26)
+Sunshine starts and uses the AMD GPU: `h264_vaapi` + `hevc_vaapi` via Mesa VA-API,
+X11 screencast. Notes:
+- **Version pin:** `debian:12-slim` (bookworm) base → must use Sunshine
+  `v2025.628.4510` (last release with a bookworm `.deb`; newer = trixie/Ubuntu only).
+  See `SUNSHINE_VERSION` in the Dockerfile. To use newer Sunshine, bump base to
+  `debian:13`.
+- Benign log noise (ignore): AV1 encode unsupported on navi21; libayatana tray
+  "session bus / AT_SECURE" (binary has file caps); "Failed to create client:
+  Daemon not running" first-run message.
+- Remaining manual steps (one-time): `sudo modprobe uinput` on the host (input);
+  set admin creds at `https://<host>:47990`; pair Moonlight via PIN.
+- GPU/device passthrough comes from `docker-compose.override.yml` (gitignored):
+  `/dev/dri` + `/dev/uinput` + group GIDs video/render/input.
 
 ### Decision (maintainer, 2026-06-26) — IMPLEMENTED
 - **Default = TigerVNC + VirtualGL.** Chosen because the maintainer finds KasmVNC's
