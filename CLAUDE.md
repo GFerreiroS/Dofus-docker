@@ -116,6 +116,10 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   `ankama-launcher.sh` must export `BROWSER=/usr/local/bin/chromium` and write
   `~/.config/mimeapps.list` mapping http(s) → `chromium.desktop`, or the login
   button does nothing (no browser opens).
+- Chromium profile lock: `~/.config/chromium/Singleton*` is keyed to the
+  container hostname (changes every run) and lives in the persisted volume, so it
+  blocks Chromium after a rebuild ("profile in use by another computer").
+  `entrypoint.sh` deletes it at boot.
 - CI: `.github/workflows/docker-build.yml` builds, smoke-tests, and pushes to
   Docker Hub (needs `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets).
 

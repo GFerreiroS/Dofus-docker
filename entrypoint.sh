@@ -46,6 +46,13 @@ chmod 700 /run/user/${USER_ID}
 # ── Ensure home directory ownership (relevant when a volume is mounted) ─
 chown -R dofus:dofus /home/dofus
 
+# ── Clear stale Chromium profile lock from a previous container ───────
+# The Singleton{Lock,Socket,Cookie} files are keyed to the container hostname,
+# which changes on every run, so a lock left in the persisted volume always
+# looks "in use by another computer" and blocks Chromium. No Chromium is
+# running yet at this point, so removing them is safe.
+rm -f /home/dofus/.config/chromium/Singleton* 2>/dev/null || true
+
 # ── Runtime password override ────────────────────────────────────────
 if [ -n "${VNC_PASSWORD}" ]; then
     echo "[entrypoint] Setting VNC password from VNC_PASSWORD env var"
