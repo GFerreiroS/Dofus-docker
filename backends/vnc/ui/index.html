@@ -165,8 +165,8 @@
         </div>
         <div id="video-panel">
             <h2>Video <button class="close-btn" id="video-close">&times;</button></h2>
-            <label for="quality">Calidad: <span id="quality-val">6</span> (0–9)</label>
-            <input id="quality" type="range" min="0" max="9" step="1" value="6">
+            <label for="quality">Calidad: <span id="quality-val">5</span> (0–9)</label>
+            <input id="quality" type="range" min="0" max="9" step="1" value="5">
             <label for="compression">Compresión: <span id="compression-val">2</span> (0–9)</label>
             <input id="compression" type="range" min="0" max="9" step="1" value="2">
             <label><input id="scale-fit" type="checkbox" checked> Escalar a la ventana</label>
@@ -235,7 +235,7 @@
         const scaleFit = document.getElementById('scale-fit');
 
         const videoSettings = {
-            quality: parseInt(localStorage.getItem('vnc.quality') ?? '6', 10),
+            quality: parseInt(localStorage.getItem('vnc.quality') ?? '5', 10),
             compression: parseInt(localStorage.getItem('vnc.compression') ?? '2', 10),
             scale: (localStorage.getItem('vnc.scale') ?? 'true') === 'true',
         };
