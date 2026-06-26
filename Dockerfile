@@ -122,8 +122,11 @@ RUN mkdir -p /opt/backends/vnc/novnc \
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-${NOVNC_VERSION}
 
 # ── Sunshine (GPU-encoded streaming backend; connect with Moonlight) ─
-# NOTE: verify the asset name/version if the build fails — override SUNSHINE_DEB_URL.
-ARG SUNSHINE_DEB_URL="https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine-debian-bookworm-amd64.deb"
+# Pinned to the last release that ships a Debian 12 (bookworm) .deb — newer
+# releases only build for trixie/Ubuntu. Bump base image to debian:13 to use a
+# newer Sunshine. Override SUNSHINE_DEB_URL if needed.
+ARG SUNSHINE_VERSION=v2025.628.4510
+ARG SUNSHINE_DEB_URL="https://github.com/LizardByte/Sunshine/releases/download/${SUNSHINE_VERSION}/sunshine-debian-bookworm-amd64.deb"
 RUN wget -q "${SUNSHINE_DEB_URL}" -O /tmp/sunshine.deb \
     && apt-get update \
     && apt-get install -y --no-install-recommends /tmp/sunshine.deb \
