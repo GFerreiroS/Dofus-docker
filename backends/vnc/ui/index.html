@@ -174,7 +174,8 @@
             rfb.viewOnly = false;
             rfb.scaleViewport = true;
             rfb.resizeSession = true;
-            rfb.qualityLevel = 6;
+            // High quality for crisp text/UI (TigerVNC Tight encoding).
+            rfb.qualityLevel = 9;
             rfb.compressionLevel = 2;
 
             rfb.addEventListener('connect', () => {

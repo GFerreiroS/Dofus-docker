@@ -30,51 +30,50 @@ presentation / "host holds DRM master" is a non-issue for this project.
 
 ## High-level architecture
 
+Default backend (`VNC_BACKEND=tigervnc`):
 ```
 supervisord (PID 1)
 ├── dbus            system bus
-├── xorg            Xorg :N with the "dummy" driver (software framebuffer)   ── active video path
-├── openbox         window manager on :N
-├── x11vnc          scrapes :N, serves RFB on RFB_PORT
+├── tigervnc        Xvnc :N + openbox-session; serves RFB on RFB_PORT   ── active video path
 ├── vnc-gateway     aiohttp on VNC_PORT: serves UI, proxies WS->RFB, proxies audio
 ├── audio-ws        ffmpeg captures PulseAudio sink -> PCM over WebSocket
 ├── audio-http      legacy ffmpeg -> MP3 over HTTP (/stream.mp3)
 ├── monitor         Flask psutil dashboard on :5000
-└── launcher        Ankama Launcher (on-demand; autostart=false)
+└── launcher        Ankama Launcher (on-demand; game wrapped in vglrun for GPU)
 ```
+(`xorg`/`x11vnc`/`openbox` programs are used only by the experimental `x11vnc`
+backend; `kasmvnc` is used only by the `kasmvnc` backend.)
 
 Browser flow: user opens `http://host:VNC_PORT/` → `backends/vnc/ui/index.html`
 loads noVNC, connects `/websockify` (gateway proxies WebSocket ⇄ RFB TCP), and
 optionally opens `/audio-ws` for native PCM audio.
 
-## VNC backends (IMPORTANT — currently inconsistent)
+## VNC backends
 
-There are **three** partially-present backends, the result of an in-progress
-migration. Understand this before touching anything:
+Three selectable backends via `VNC_BACKEND`. `entrypoint.sh` deterministically
+toggles supervisor `autostart` per backend (see the `set_autostart` switch).
 
-| Backend | Files | GPU for the game? | Status |
-|---|---|---|---|
-| **KasmVNC** (legacy) | `kasmvnc.conf`, `backends/vnc/kasmvnc/start.sh` | **Yes** — `-hw3d -drinode` DRI3, *verified* on the RX 6950 XT (roadmap Phase 5) | Works, selectable via `VNC_BACKEND=kasmvnc` |
-| **TigerVNC** | `tigervnc.conf`, `backends/vnc/tigervnc/start.sh` | No — Xvnc is software-only unless VirtualGL is added | **Dead code** — never started by `entrypoint.sh` |
-| **Xorg-dummy + x11vnc** | `start-xorg/x11vnc/openbox.sh` | Via VirtualGL (`vglrun`); Vulkan presentation unresolved | **Active default**, was the "black/squared" bug (now fixed) |
+| Backend (`VNC_BACKEND`) | Files | Image quality | GPU for the game | Status |
+|---|---|---|---|---|
+| **`tigervnc`** (DEFAULT) | `tigervnc.conf`, `backends/vnc/tigervnc/start.sh` | Crisp (Tight) | **Yes — via VirtualGL** (`vglrun -d egl0`, OpenGL) | Active default |
+| **`kasmvnc`** | `kasmvnc.conf`, `backends/vnc/kasmvnc/start.sh` | Lossy (can look pixelated/blurry) | Yes — `-hw3d` DRI3 | Selectable; serves its own web UI on `VNC_PORT` (no gateway) |
+| **`x11vnc`** / `native` | `start-xorg/x11vnc/openbox.sh` | Heavier scraping | Via VirtualGL | Experimental (was the fixed "black/squared" path) |
 
-`entrypoint.sh` logic: `VNC_BACKEND=kasmvnc` → KasmVNC path; **anything else**
-(including the misleading default `tigervnc` and `.env`'s `native`) → the
-Xorg-dummy + x11vnc path. So TigerVNC and `backends/vnc/backend.sh` are orphaned.
+How it fits together for `tigervnc`: TigerVNC runs its own `Xvnc` + `openbox-session`
+and serves RFB on `RFB_PORT`; the **gateway** (`vnc-gateway`) serves the web UI on
+`VNC_PORT` and proxies `/websockify` ⇄ RFB. The game gets the GPU via **VirtualGL**,
+which interposes its OpenGL calls onto the EGL render node — independent of the
+(software) Xvnc display. `kasmvnc` bypasses the gateway and serves directly.
 
-`VNC_BACKEND` default is inconsistent across files: `entrypoint.sh`/`docker-compose.yml`
-say `tigervnc`, `.env` says `native`, `backend.sh`/`kasmvnc/start.sh` say `kasmvnc`.
-
-### Decision (per maintainer, 2026-06-26)
-- **Keep TigerVNC** (do not delete it).
-- Goal is **best performance with GPU acceleration**, browser-based.
-- **Recommendation (Claude):** the highest-confidence performant browser+GPU path
-  for this hardware is **KasmVNC with `-hw3d`**, which the roadmap already verified
-  rendering on the AMD GPU. TigerVNC+VirtualGL is a solid alternative but adds
-  VirtualGL plumbing and still software-encodes the desktop. The current
-  x11vnc+Xorg-dummy default is the weakest (heavy scraping + Vulkan unresolved).
-  Any backend re-default + GPU wiring **must be tested on the maintainer's GPU** —
-  it cannot be validated in the dev sandbox.
+### Decision (maintainer, 2026-06-26) — IMPLEMENTED
+- **Default = TigerVNC + VirtualGL.** Chosen because the maintainer finds KasmVNC's
+  lossy encoding too pixelated/blurry; TigerVNC stays crisp. Since Dofus is OpenGL
+  (not Vulkan), VirtualGL cleanly provides GPU acceleration — the classic
+  TigerVNC/TurboVNC + VirtualGL combo.
+- KasmVNC (`-hw3d`) and x11vnc remain selectable.
+- **Still needs on-GPU testing:** VirtualGL `vglrun -d egl0` GPU rendering and
+  in-game FPS can only be validated on the maintainer's RX 6950 XT, not in the dev
+  sandbox. If `-d egl0` doesn't bind the device, try a different EGL device index.
 
 ## Key paths
 
@@ -130,11 +129,11 @@ say `tigervnc`, `.env` says `native`, `backend.sh`/`kasmvnc/start.sh` say `kasmv
 
 ## Known open issues / cleanup backlog
 
-- Backend layer inconsistency (see table above): orphaned TigerVNC + `backend.sh`,
-  mismatched `VNC_BACKEND` defaults. Decide a single default + wire GPU.
-- ~~Vulkan presentation unresolved~~ — moot: Dofus uses OpenGL (see above). The
-  GPU route is OpenGL via VirtualGL or KasmVNC-hw3d. Recommend re-defaulting to
-  KasmVNC-hw3d (proven on this GPU) and dropping the x11vnc+dummy experiment.
+- VirtualGL GPU path is wired but **untested on real hardware** — verify
+  `vglrun -d egl0` actually renders Dofus on the GPU (check the game log's
+  `Renderer:` line shows the AMD GPU when run in-container) and measure FPS.
+- `backends/vnc/backend.sh` is still orphaned (supervisor calls programs directly).
+  Harmless; clean up or wire it into the backend interface later.
 - `--single-process` Electron flag — replace with proper supervision.
 
 ## Working in this repo

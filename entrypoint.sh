@@ -12,6 +12,7 @@ AUDIO_BITRATE="${AUDIO_BITRATE:-128k}"
 KASM_INTERNAL_PORT="${KASM_INTERNAL_PORT:-8081}"
 RFB_PORT="${RFB_PORT:-$((5900 + DISPLAY_NUM))}"
 VNC_BACKEND="${VNC_BACKEND:-tigervnc}"
+ENABLE_GPU="${ENABLE_GPU:-auto}"
 USER_ID="${USER_ID:-1000}"
 GROUP_ID="${GROUP_ID:-1000}"
 
@@ -52,28 +53,50 @@ if [ -n "${VNC_PASSWORD}" ]; then
 fi
 
 # ── Enable/disable VNC server and gateway services based on backend ──
-if [ "${VNC_BACKEND}" == "kasmvnc" ]; then
-    echo "[entrypoint] Legacy KasmVNC backend selected"
-    sed -i 's/^autostart=true/autostart=false/' /etc/supervisor/conf.d/tigervnc.conf
-    sed -i 's/^autostart=false/autostart=true/' /etc/supervisor/conf.d/kasmvnc.conf
-    sed -i 's/^autostart=true/autostart=false/' /etc/supervisor/conf.d/vnc-gateway.conf
-    sed -i 's/^autostart=true/autostart=false/' /etc/supervisor/conf.d/audio-ws.conf
-else
-    # Default: Xorg dummy + x11vnc + noVNC + native audio (GPU/Vulkan support)
-    echo "[entrypoint] Xorg + x11vnc + noVNC backend selected; activating xorg + x11vnc + vnc-gateway + audio-ws"
-    # Disable TigerVNC and KasmVNC
-    sed -i 's/^autostart=true/autostart=false/' /etc/supervisor/conf.d/tigervnc.conf
-    sed -i 's/^autostart=true/autostart=false/' /etc/supervisor/conf.d/kasmvnc.conf
-    # Enable Xorg + x11vnc + gateway + audio
-    sed -i 's/^autostart=false/autostart=true/' /etc/supervisor/conf.d/xorg.conf
-    sed -i 's/^autostart=false/autostart=true/' /etc/supervisor/conf.d/x11vnc.conf
-    sed -i 's/^autostart=false/autostart=true/' /etc/supervisor/conf.d/vnc-gateway.conf
-    sed -i 's/^autostart=false/autostart=true/' /etc/supervisor/conf.d/audio-ws.conf
-    sed -i 's/^autostart=false/autostart=true/' /etc/supervisor/conf.d/openbox.conf
-    # Start openbox on :0 after Xorg is ready
-    if [ -c /dev/dri/renderD128 ]; then
-        echo "[entrypoint] GPU detected — Vulkan/DRI3 enabled via Xorg dummy + DRI3"
-    fi
+# Deterministically set autostart for every program; only the ones a backend
+# needs are turned on. (audio-http, monitor, dbus are governed by their own
+# confs and stay as configured.)
+set_autostart() {  # $1=program, $2=true|false
+    sed -i "s/^autostart=.*/autostart=$2/" "/etc/supervisor/conf.d/$1.conf"
+}
+
+case "${VNC_BACKEND}" in
+    kasmvnc)
+        echo "[entrypoint] Legacy KasmVNC backend (serves its own web UI on VNC_PORT)"
+        set_autostart kasmvnc true
+        set_autostart tigervnc false
+        set_autostart xorg false
+        set_autostart x11vnc false
+        set_autostart openbox false
+        set_autostart vnc-gateway false
+        set_autostart audio-ws false
+        ;;
+    x11vnc|native|xorg)
+        echo "[entrypoint] Experimental Xorg-dummy + x11vnc backend + gateway + native audio"
+        set_autostart kasmvnc false
+        set_autostart tigervnc false
+        set_autostart xorg true
+        set_autostart x11vnc true
+        set_autostart openbox true
+        set_autostart vnc-gateway true
+        set_autostart audio-ws true
+        ;;
+    tigervnc|*)
+        # Default. TigerVNC starts its own Xvnc + openbox-session; the game is
+        # GPU-accelerated separately via VirtualGL (Dofus is OpenGL).
+        echo "[entrypoint] TigerVNC backend + gateway + native audio (GPU via VirtualGL)"
+        set_autostart kasmvnc false
+        set_autostart tigervnc true
+        set_autostart xorg false
+        set_autostart x11vnc false
+        set_autostart openbox false
+        set_autostart vnc-gateway true
+        set_autostart audio-ws true
+        ;;
+esac
+
+if [ "${ENABLE_GPU}" != "false" ] && [ "${ENABLE_GPU}" != "none" ] && [ -c /dev/dri/renderD128 ]; then
+    echo "[entrypoint] GPU render node present — game will run under VirtualGL (vglrun -d egl0)"
 fi
 
 # Launcher is now on-demand (autostart=false), no config changes needed
