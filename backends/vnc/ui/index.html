@@ -170,7 +170,21 @@
             <label for="compression">Compresión: <span id="compression-val">2</span> (0–9)</label>
             <input id="compression" type="range" min="0" max="9" step="1" value="2">
             <label><input id="scale-fit" type="checkbox" checked> Escalar a la ventana</label>
-            <p class="hint">Se aplica al instante. Más calidad = más nítido pero menos fluido. Baja la calidad si va a tirones. (La resolución se cambia en .env y requiere reinicio.)</p>
+            <p class="hint">Calidad/compresión se aplican al instante. Más calidad = más nítido pero menos fluido.</p>
+            <hr style="border-color:#313244;width:100%">
+            <label for="resolution">Resolución del servidor</label>
+            <select id="resolution">
+                <option value="">— preajustes —</option>
+                <option value="1000x1307">1000x1307</option>
+                <option value="1280x720">1280x720 (720p)</option>
+                <option value="1366x768">1366x768</option>
+                <option value="1600x900">1600x900</option>
+                <option value="1920x1080">1920x1080 (1080p)</option>
+                <option value="2560x1440">2560x1440 (1440p)</option>
+            </select>
+            <input id="resolution-custom" type="text" placeholder="Personalizada: AnchoxAlto">
+            <button id="resolution-apply">Aplicar resolución</button>
+            <p class="hint">Menos píxeles = más fluido. Cambiarla reinicia el escritorio; se reconecta solo en unos segundos.</p>
         </div>
     </div>
 
@@ -269,6 +283,41 @@
             localStorage.setItem('vnc.scale', videoSettings.scale);
             applyVideoSettings();
         });
+        const resolutionSelect = document.getElementById('resolution');
+        const resolutionCustom = document.getElementById('resolution-custom');
+        const resolutionApply = document.getElementById('resolution-apply');
+
+        async function applyResolution() {
+            const value = (resolutionCustom.value || resolutionSelect.value || '').trim();
+            if (!/^\d{3,4}x\d{3,4}$/.test(value)) {
+                updateStatus('Resolución no válida (usa AnchoxAlto, p.ej. 1280x720)');
+                return;
+            }
+            updateStatus('Cambiando resolución a ' + value + '…');
+            resolutionApply.disabled = true;
+            try {
+                const resp = await fetch('/api/resolution', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ value }),
+                });
+                if (!resp.ok) {
+                    const info = await resp.json().catch(() => ({}));
+                    updateStatus('Error al cambiar resolución: ' + (info.error || resp.status));
+                    return;
+                }
+            } catch (e) {
+                updateStatus('Error: ' + e.message);
+                return;
+            } finally {
+                resolutionApply.disabled = false;
+            }
+            updateStatus('Reiniciando escritorio, reconectando…');
+            // Give the VNC server time to restart, then reconnect.
+            setTimeout(connectVnc, 6000);
+        }
+        resolutionApply.addEventListener('click', applyResolution);
+
         videoToggle.addEventListener('click', () => {
             const open = videoPanel.classList.toggle('open');
             videoToggle.classList.toggle('active', open);
@@ -326,7 +375,10 @@
             }
 
             rfb.viewOnly = false;
-            rfb.resizeSession = true;
+            // Keep the desktop locked to the configured server resolution
+            // instead of auto-resizing to the browser window. "Scale to window"
+            // (scaleViewport) then controls fit-to-window vs 1:1.
+            rfb.resizeSession = false;
             // Quality/compression/scale come from the live Video panel.
             applyVideoSettings();
 

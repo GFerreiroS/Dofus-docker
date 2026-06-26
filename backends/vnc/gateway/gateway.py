@@ -27,7 +27,9 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import signal
+import subprocess
 
 import aiohttp
 
@@ -304,6 +306,58 @@ async def _proxy_mp3(request):
             return response
 
 
+RES_OVERRIDE_FILE = os.environ.get(
+    "RES_OVERRIDE_FILE", "/home/dofus/.vnc/resolution"
+)
+_RES_RE = re.compile(r"^\d{3,4}x\d{3,4}$")
+
+
+async def _set_resolution(request):
+    """Change the server-side VNC resolution and restart the display.
+
+    Writes the requested geometry to RES_OVERRIDE_FILE (read by the TigerVNC
+    start script) and restarts the VNC server + launcher so it takes effect.
+    The browser reconnects automatically after the restart.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    value = (body.get("value") or request.query.get("value") or "").strip()
+    if not _RES_RE.match(value):
+        return web.json_response(
+            {"ok": False, "error": "invalid resolution (use WxH, e.g. 1280x720)"},
+            status=400,
+        )
+    w, h = (int(x) for x in value.split("x"))
+    if not (320 <= w <= 3840 and 240 <= h <= 2160):
+        return web.json_response(
+            {"ok": False, "error": "resolution out of range"}, status=400
+        )
+    try:
+        with open(RES_OVERRIDE_FILE, "w") as f:
+            f.write(value + "\n")
+    except OSError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+
+    if VNC_BACKEND == "kasmvnc":
+        target = "kasmvnc"
+    else:
+        target = "tigervnc"
+    # Restart the display (and the launcher, which depends on it). Fire and
+    # forget; the browser reconnects after a short delay.
+    try:
+        subprocess.Popen(
+            ["supervisorctl", "restart", target, "launcher"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+    logger.info("resolution changed to %s; restarting %s + launcher", value, target)
+    return web.json_response({"ok": True, "resolution": value})
+
+
 async def _index(request):
     response = web.FileResponse(os.path.join(UI_DIR, "index.html"))
     if VNC_BACKEND == "kasmvnc":
@@ -389,6 +443,7 @@ def main():
     app.router.add_get("/", _index)
     app.router.add_get("/stream.mp3", _proxy_mp3)
     app.router.add_get("/audio-ws", _proxy_websocket_audio)
+    app.router.add_post("/api/resolution", _set_resolution)
 
     if VNC_BACKEND == "kasmvnc":
         _register_kasmvnc_routes(app)

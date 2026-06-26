@@ -7,6 +7,17 @@ VNC_PASSWORD="${VNC_PASSWORD:-dofus123}"
 RFB_PORT="${RFB_PORT:-5901}"
 ENABLE_GPU="${ENABLE_GPU:-auto}"
 
+# Runtime resolution override, set from the web UI via the gateway. Takes
+# precedence over the RESOLUTION env so the user's choice survives restarts.
+RES_FILE="/home/dofus/.vnc/resolution"
+if [ -f "$RES_FILE" ]; then
+    _override="$(tr -d '[:space:]' < "$RES_FILE" 2>/dev/null)"
+    if printf '%s' "$_override" | grep -Eq '^[0-9]+x[0-9]+$'; then
+        RESOLUTION="$_override"
+        echo "[tigervnc] Using resolution override from $RES_FILE: $RESOLUTION"
+    fi
+fi
+
 # RFB port defaults to 5900 + display number when not explicitly set
 if [ -z "${RFB_PORT}" ]; then
     RFB_PORT=$((5900 + DISPLAY_NUM))
