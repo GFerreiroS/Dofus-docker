@@ -309,7 +309,47 @@ async def _proxy_mp3(request):
 RES_OVERRIDE_FILE = os.environ.get(
     "RES_OVERRIDE_FILE", "/home/dofus/.vnc/resolution"
 )
+FPS_OVERRIDE_FILE = os.environ.get(
+    "FPS_OVERRIDE_FILE", "/home/dofus/.vnc/vgl_fps"
+)
 _RES_RE = re.compile(r"^\d{3,4}x\d{3,4}$")
+
+
+async def _set_fps(request):
+    """Change the game's VirtualGL frame-rate cap and restart the launcher.
+
+    Writes the value to FPS_OVERRIDE_FILE (read by ankama-launcher.sh) and
+    restarts only the launcher, so the VNC display/session stays up.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    value = str(body.get("value") or request.query.get("value") or "").strip()
+    if not value.isdigit():
+        return web.json_response(
+            {"ok": False, "error": "fps must be an integer"}, status=400
+        )
+    n = int(value)
+    if not (10 <= n <= 240):
+        return web.json_response(
+            {"ok": False, "error": "fps out of range (10-240)"}, status=400
+        )
+    try:
+        with open(FPS_OVERRIDE_FILE, "w") as f:
+            f.write(str(n) + "\n")
+    except OSError as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+    try:
+        subprocess.Popen(
+            ["supervisorctl", "restart", "launcher"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception as e:
+        return web.json_response({"ok": False, "error": str(e)}, status=500)
+    logger.info("game fps cap changed to %s; restarting launcher", n)
+    return web.json_response({"ok": True, "fps": n})
 
 
 async def _set_resolution(request):
@@ -444,6 +484,7 @@ def main():
     app.router.add_get("/stream.mp3", _proxy_mp3)
     app.router.add_get("/audio-ws", _proxy_websocket_audio)
     app.router.add_post("/api/resolution", _set_resolution)
+    app.router.add_post("/api/fps", _set_fps)
 
     if VNC_BACKEND == "kasmvnc":
         _register_kasmvnc_routes(app)

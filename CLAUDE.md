@@ -136,9 +136,12 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   audio KB/s, audio buffer ms, and cumulative underruns. Use it to localize chop:
   low VNC msg/s = server-side encode/render bottleneck; low browser paint fps =
   client GPU/CPU; growing underruns = audio starvation.
-- Framerate: capped to a steady 60 fps via `VGL_FPS=60` (set in
-  `ankama-launcher.sh`). Without it VirtualGL frame-spoils to the GPU's uncapped
-  rate → jittery framerate. Tune via the `VGL_FPS` env if needed.
+- Framerate: capped via `VGL_FPS` (default 60). Without it VirtualGL frame-spoils
+  to the GPU's uncapped rate → jittery framerate. Tunable from the Video panel
+  ("Máx. FPS del juego" → `/api/fps` → writes `/home/dofus/.vnc/vgl_fps`, read by
+  `ankama-launcher.sh`, restarts only the launcher), or via the `VGL_FPS` env.
+  NOTE: the HUD "browser paint" line is the *monitor refresh rate* (rAF), not the
+  game/VNC frame rate — the real frame cap is `VGL_FPS`.
 - Audio smoothness vs latency: crackle = underruns. Buffers are deliberately not
   ultra-low-latency — PulseAudio `default-fragments=4`/`fragment-size-msec=25`
   (~100 ms; in `pulse.py` and the Dockerfile `daemon.conf`) and the browser

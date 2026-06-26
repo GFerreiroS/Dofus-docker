@@ -185,6 +185,11 @@
             <input id="resolution-custom" type="text" placeholder="Personalizada: AnchoxAlto">
             <button id="resolution-apply">Aplicar resolución</button>
             <p class="hint">Menos píxeles = más fluido. Cambiarla reinicia el escritorio; se reconecta solo en unos segundos.</p>
+            <hr style="border-color:#313244;width:100%">
+            <label for="fps">Máx. FPS del juego: <span id="fps-val">60</span></label>
+            <input id="fps" type="range" min="30" max="144" step="1" value="60">
+            <button id="fps-apply">Aplicar FPS</button>
+            <p class="hint">Limita los fotogramas que renderiza el juego (VirtualGL). 60 = fluido y consistente; súbelo si hay margen. Reinicia solo el juego.</p>
         </div>
     </div>
 
@@ -317,6 +322,38 @@
             setTimeout(connectVnc, 6000);
         }
         resolutionApply.addEventListener('click', applyResolution);
+
+        const fpsInput = document.getElementById('fps');
+        const fpsVal = document.getElementById('fps-val');
+        const fpsApply = document.getElementById('fps-apply');
+        const savedFps = localStorage.getItem('game.fps');
+        if (savedFps) { fpsInput.value = savedFps; fpsVal.textContent = savedFps; }
+        fpsInput.addEventListener('input', () => { fpsVal.textContent = fpsInput.value; });
+
+        async function applyFps() {
+            const value = parseInt(fpsInput.value, 10);
+            updateStatus('Aplicando ' + value + ' FPS (reiniciando juego)…');
+            fpsApply.disabled = true;
+            try {
+                const resp = await fetch('/api/fps', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ value }),
+                });
+                if (!resp.ok) {
+                    const info = await resp.json().catch(() => ({}));
+                    updateStatus('Error al cambiar FPS: ' + (info.error || resp.status));
+                    return;
+                }
+                localStorage.setItem('game.fps', value);
+                updateStatus('FPS del juego: ' + value + ' (el juego se reinicia)');
+            } catch (e) {
+                updateStatus('Error: ' + e.message);
+            } finally {
+                fpsApply.disabled = false;
+            }
+        }
+        fpsApply.addEventListener('click', applyFps);
 
         videoToggle.addEventListener('click', () => {
             const open = videoPanel.classList.toggle('open');

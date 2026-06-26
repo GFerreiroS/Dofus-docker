@@ -57,6 +57,17 @@ fi
 # The launcher (Electron) runs with --disable-gpu, so VGL is a no-op for it;
 # the Dofus.x64 child process inherits VGL's interposer and gets the GPU.
 ENABLE_GPU="${ENABLE_GPU:-auto}"
+
+# Runtime game FPS cap override, set from the web UI via the gateway. Takes
+# precedence over the VGL_FPS env so the user's choice survives restarts.
+FPS_FILE="/home/dofus/.vnc/vgl_fps"
+if [ -f "$FPS_FILE" ]; then
+    _fps="$(tr -d '[:space:]' < "$FPS_FILE" 2>/dev/null)"
+    if printf '%s' "$_fps" | grep -Eq '^[0-9]+$'; then
+        VGL_FPS="$_fps"
+    fi
+fi
+
 VGL_PREFIX=()
 if [ "${ENABLE_GPU}" != "false" ] && [ "${ENABLE_GPU}" != "none" ] \
         && [ -c /dev/dri/renderD128 ] && command -v vglrun >/dev/null 2>&1; then
