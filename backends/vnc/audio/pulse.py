@@ -73,8 +73,8 @@ resample-method = speex-float-0
 avoid-resampling = true
 enable-remixing = yes
 remixing-use-all-sink-channels = yes
-default-fragments = 2
-default-fragment-size-msec = 3
+default-fragments = 4
+default-fragment-size-msec = 25
 default-sample-rate = 44100
 alternate-sample-rate = 48000
 """)

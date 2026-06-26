@@ -60,7 +60,11 @@ ENABLE_GPU="${ENABLE_GPU:-auto}"
 VGL_PREFIX=()
 if [ "${ENABLE_GPU}" != "false" ] && [ "${ENABLE_GPU}" != "none" ] \
         && [ -c /dev/dri/renderD128 ] && command -v vglrun >/dev/null 2>&1; then
-    echo "[launcher] GPU detected — launching under VirtualGL (vglrun -d egl0)"
+    # Cap VirtualGL's frame delivery to a steady 60 fps. Without this, frame
+    # spoiling delivers the GPU's uncapped output, which makes the rate jump
+    # around; capping it smooths the displayed framerate and cuts readback load.
+    export VGL_FPS="${VGL_FPS:-60}"
+    echo "[launcher] GPU detected — launching under VirtualGL (vglrun -d egl0, VGL_FPS=${VGL_FPS})"
     VGL_PREFIX=(vglrun -d egl0)
 else
     echo "[launcher] No usable GPU (ENABLE_GPU=${ENABLE_GPU}) — software rendering (llvmpipe)"

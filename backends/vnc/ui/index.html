@@ -301,7 +301,10 @@
                 class PcmPlayer extends AudioWorkletProcessor {
                     constructor() {
                         super();
-                        const N = 16384;
+                        // ~1.5 s ring so jitter never wraps; pre-buffer ~120 ms
+                        // before starting so brief network/encode hiccups don't
+                        // cause underruns (the source of crackling).
+                        const N = 131072;
                         this.ring = new Float32Array(N);
                         this.writePos = 0;
                         this.readPos = 0;
@@ -311,7 +314,7 @@
                         const channels = 2;
                         this.channels = channels;
                         const sr = globalThis.sampleRate || 44100;
-                        this.preBuffer = Math.ceil(sr * 0.012) * channels;
+                        this.preBuffer = Math.ceil(sr * 0.12) * channels;
                         this.port.onmessage = (e) => {
                             if (e.data.type === 'pcm') {
                                 const data = new Float32Array(e.data.data);
@@ -353,11 +356,17 @@
                                 this.readPos = (this.readPos + ch) % this.ring.length;
                                 avail -= ch;
                             } else {
-                                if (this.underrunCount++ % 100 === 0) {
-                                    this.port.postMessage({ type: 'underrun' });
+                                // Underrun: stop, fill the rest with silence and
+                                // re-buffer before resuming. This produces one
+                                // short gap instead of continuous crackling.
+                                this.underrunCount++;
+                                this.port.postMessage({ type: 'underrun' });
+                                this.started = false;
+                                for (; i < n; i++) {
+                                    output[0][i] = 0;
+                                    output[1][i] = 0;
                                 }
-                                output[0][i] = 0;
-                                output[1][i] = 0;
+                                break;
                             }
                         }
                         return true;

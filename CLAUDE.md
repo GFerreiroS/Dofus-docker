@@ -120,6 +120,14 @@ which interposes its OpenGL calls onto the EGL render node — independent of th
   container hostname (changes every run) and lives in the persisted volume, so it
   blocks Chromium after a rebuild ("profile in use by another computer").
   `entrypoint.sh` deletes it at boot.
+- Framerate: capped to a steady 60 fps via `VGL_FPS=60` (set in
+  `ankama-launcher.sh`). Without it VirtualGL frame-spoils to the GPU's uncapped
+  rate → jittery framerate. Tune via the `VGL_FPS` env if needed.
+- Audio smoothness vs latency: crackle = underruns. Buffers are deliberately not
+  ultra-low-latency — PulseAudio `default-fragments=4`/`fragment-size-msec=25`
+  (~100 ms; in `pulse.py` and the Dockerfile `daemon.conf`) and the browser
+  AudioWorklet pre-buffers ~120 ms with a ~1.5 s ring (`ui/index.html`). On
+  underrun the worklet re-buffers (one short gap) instead of crackling.
 - CI: `.github/workflows/docker-build.yml` builds, smoke-tests, and pushes to
   Docker Hub (needs `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets).
 
