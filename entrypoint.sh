@@ -16,12 +16,19 @@ ENABLE_GPU="${ENABLE_GPU:-auto}"
 VGL_FPS="${VGL_FPS:-60}"
 USER_ID="${USER_ID:-1000}"
 GROUP_ID="${GROUP_ID:-1000}"
+MONITOR_PORT="${MONITOR_PORT:-5000}"
+SUNSHINE_PORT="${SUNSHINE_PORT:-47989}"
+# Multi-instance opt-in: run the Ankama launcher in a private netns (pasta) so
+# its hardcoded Zaap IPC ports (26116/26117) don't collide across instances or
+# with a host-native launcher under network_mode: host. Default off → unchanged
+# single-instance behaviour. Only honoured by the sunshine backend.
+ZAAP_ISOLATE="${ZAAP_ISOLATE:-0}"
 
 # Export for Supervisor's %(ENV_*)s expansion
 export DISPLAY_NUM RESOLUTION VNC_PORT VNC_PASSWORD AUDIO_PORT AUDIO_WS_PORT ENABLE_GPU
 export AUDIO_SAMPLE_RATE AUDIO_BITRATE
 export KASM_INTERNAL_PORT RFB_PORT VNC_BACKEND
-export USER_ID GROUP_ID VGL_FPS
+export USER_ID GROUP_ID VGL_FPS MONITOR_PORT SUNSHINE_PORT ZAAP_ISOLATE
 export NVIDIA_VISIBLE_DEVICES NVIDIA_DRIVER_CAPABILITIES
 export XDG_RUNTIME_DIR="/run/user/${USER_ID}"
 export PULSE_RUNTIME_PATH="/run/user/${USER_ID}"
@@ -98,6 +105,35 @@ for _p in ${PROGRAMS:-}; do set_autostart "$_p" true; done
 
 if [ "${ENABLE_GPU}" != "false" ] && [ "${ENABLE_GPU}" != "none" ] && [ -c /dev/dri/renderD128 ]; then
     echo "[entrypoint] GPU render node present — game will run under VirtualGL (vglrun -d egl0)"
+fi
+
+# ── Make /dev/uinput writable for Moonlight input injection (sunshine only) ─
+# Sunshine injects keyboard/mouse via /dev/uinput. Inside the container that
+# node is root:root 0660, and Sunshine runs as the non-root `dofus` user, so it
+# fails with "Unable to create virtual mouse/keyboard: Permission denied".
+# group_add(input) alone doesn't help: supervisor drops supplementary groups,
+# and the node's group is root, not input.
+#
+# WARNING: /dev/uinput is NOT namespaced — it's a global host kernel device.
+# Virtual input devices created here register with the HOST kernel input
+# subsystem, so on a host running a desktop session the host X/Wayland grabs
+# them and the injected input hijacks the host pointer. Only gate this on the
+# sunshine backend, and only run Sunshine on a headless host (or a host whose
+# desktop seat isn't grabbing evdev). TigerVNC/KasmVNC/x11vnc inject straight
+# into the container's X display and never touch the host.
+if [ "${VNC_BACKEND}" = sunshine ] && [ -e /dev/uinput ]; then
+    # Make `dofus` a real member of the container's `input` group. This is the
+    # durable fix: the udevd we start for input hot-plug re-applies the host
+    # rule that resets /dev/uinput to `0660 root:input`, reverting any chmod —
+    # but group membership survives that. Supervisor calls initgroups when it
+    # drops to `dofus`, so it must be in /etc/group (a Docker group_add on the
+    # input GID does NOT survive that drop). NOTE: the relevant GID is the
+    # CONTAINER's `input` group, not the host's.
+    if getent group input >/dev/null 2>&1; then
+        usermod -aG input dofus 2>/dev/null || true
+    fi
+    # Belt-and-suspenders for the brief window before udev re-chowns the node.
+    chmod 0666 /dev/uinput 2>/dev/null || true
 fi
 
 # Launcher is now on-demand (autostart=false), no config changes needed

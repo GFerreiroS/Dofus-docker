@@ -90,12 +90,52 @@ backend="${names[$((choice - 1))]}"
 info "Selected: $backend"
 echo
 
+# ── Guard: only ONE Sunshine instance per host ───────────────────────
+# Sunshine injects input through the host's GLOBAL /dev/uinput, and the Linux
+# input subsystem isn't namespaced — so two Sunshine instances cross-drive each
+# other's mouse/keyboard (inputtino stamps no per-instance UNIQ; see
+# docs/multi-instance-sunshine.md). Refuse to configure a second one. (VNC
+# backends are unaffected — XTEST into their own Xvnc — so they multibox freely,
+# and 1× Sunshine + N× VNC is fine.)
+if [ "$backend" = sunshine ]; then
+    running="$(pgrep -x sunshine 2>/dev/null | tr '\n' ' ' || true)"
+    if [ -n "${running// /}" ]; then
+        echo "  ✖ A Sunshine instance is already running on this host (pid(s): ${running})."
+        echo "    Two Sunshine instances would cross-drive each other's mouse and keyboard"
+        echo "    — input isolation isn't available yet (see docs/multi-instance-sunshine.md)."
+        echo "    Stop the running one first:"
+        echo "        docker compose down            # if it's a dofus-docker container"
+        echo "        (or quit your native Sunshine)"
+        echo "    To run several Dofus at once, use the TigerVNC backend instead."
+        exit 1
+    fi
+fi
+
 # ── 2. Common options ────────────────────────────────────────────────
 bold "2) Options:"
 resolution="$(ask "Resolution (WxH)" "$(get_env RESOLUTION)")"
 [ -z "$resolution" ] && resolution="1280x720"
 password="$(ask "VNC password (browser backends, min 6 chars)" "$(get_env VNC_PASSWORD)")"
 [ -z "$password" ] && password="dofus123"
+echo
+
+# ── 2b. Instance identity (multi-instance / Dofus multiboxing) ───────
+# Run several copies as separate compose projects (each its own dir + .env).
+# A unique container name + a host-port offset keep instances from colliding;
+# the named volume is auto-namespaced by the compose project, so each instance
+# keeps its own Ankama/account data with no extra config.
+bold "2b) Instance (for running several copies / multiboxing):"
+cur_name="$(get_env INSTANCE_NAME)"; [ -z "$cur_name" ] && cur_name="dofus"
+instance_name="$(ask "Instance name (unique container name)" "$cur_name")"
+idx="$(ask "Instance index — 0,1,2… spaces all host ports by 100" "0")"
+case "$idx" in ''|*[!0-9]*) idx=0 ;; esac
+step=$((idx * 100))
+vnc_port=$((8080 + step))
+monitor_port=$((5000 + step))
+audio_port=$((3000 + step))
+audio_ws_port=$((3001 + step))
+sunshine_port=$((47989 + step))   # Moonlight derives the rest as offsets
+info "Ports → web:$vnc_port  monitor:$monitor_port  audio:$audio_port  sunshine-base:$sunshine_port"
 echo
 
 # ── 3. Host GPU / device detection ───────────────────────────────────
@@ -107,15 +147,52 @@ video_gid="$(getent group video 2>/dev/null | cut -d: -f3)"
 render_gid="$(getent group render 2>/dev/null | cut -d: -f3)"
 input_gid="$(getent group input 2>/dev/null | cut -d: -f3)"
 
+# Is a graphical session active on the host? If so, Sunshine's uinput input
+# would be grabbed by the host desktop and hijack the real pointer — so we must
+# NOT pass /dev/uinput on a desktop host.
+desktop_active=0
+{ [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && desktop_active=1
+[ "$desktop_active" = 0 ] && ls /tmp/.X11-unix/X* >/dev/null 2>&1 && desktop_active=1
+if [ "$desktop_active" = 0 ]; then
+    for _proc in Xorg Xwayland gnome-shell kwin_x11 kwin_wayland sway Hyprland plasmashell; do
+        pgrep -x "$_proc" >/dev/null 2>&1 && { desktop_active=1; break; }
+    done
+fi
+
 info "DRI (/dev/dri):     $([ $has_dri = 1 ] && echo yes || echo no)"
 info "NVIDIA:             $([ $has_nvidia = 1 ] && echo yes || echo no)"
 info "uinput (/dev/uinput): $([ $has_uinput = 1 ] && echo yes || echo 'no (run: sudo modprobe uinput)')"
+info "Host desktop session: $([ $desktop_active = 1 ] && echo 'YES (Sunshine input unsafe)' || echo 'no (headless)')"
 info "video GID: ${video_gid:-none}   render GID: ${render_gid:-none}   input GID: ${input_gid:-none}"
 echo
 
-if [ "$backend" = sunshine ] && [ "$has_uinput" = 0 ]; then
-    echo "  ⚠ Sunshine needs /dev/uinput for keyboard/mouse input. Run 'sudo modprobe uinput'"
-    echo "    (and 'echo uinput | sudo tee /etc/modules-load.d/uinput.conf' to persist), then re-run setup."
+# ── 3b. Sunshine input safety (uinput vs host hijack) ────────────────
+# sunshine_uinput: whether to pass /dev/uinput (full keyboard/mouse) into the
+# container. /dev/uinput is NOT namespaced, so on a host with an active desktop
+# Sunshine's virtual devices are grabbed by the host and hijack the real pointer.
+sunshine_uinput=0
+if [ "$backend" = sunshine ]; then
+    if [ "$has_uinput" = 0 ]; then
+        echo "  ⚠ Sunshine needs /dev/uinput for input. Run 'sudo modprobe uinput'"
+        echo "    (persist: 'echo uinput | sudo tee /etc/modules-load.d/uinput.conf'), then re-run setup."
+        echo "    Continuing in VIDEO-ONLY mode (no input)."
+        echo
+    elif [ "$desktop_active" = 1 ]; then
+        bold "  ⚠ Sunshine on a host with an active desktop:"
+        echo "    /dev/uinput is a GLOBAL host device. Passing it lets Sunshine inject"
+        echo "    input — but the host desktop grabs it and SECUESTRA tu ratón real."
+        echo "    Recommended here: VIDEO-ONLY test (measure latency/FPS/quality, no input)."
+        ans="$(ask "Pass /dev/uinput anyway? Hijacks your desktop pointer (y/N)" "N")"
+        case "$ans" in [yY]*) sunshine_uinput=1 ;; *) sunshine_uinput=0 ;; esac
+    else
+        # Headless host: safe to give Sunshine full input.
+        sunshine_uinput=1
+    fi
+    if [ "$sunshine_uinput" = 1 ]; then
+        info "Sunshine: FULL input (/dev/uinput passed) — only safe on a headless host."
+    else
+        info "Sunshine: VIDEO-ONLY (no /dev/uinput) — stream works, no in-game control."
+    fi
     echo
 fi
 
@@ -123,7 +200,17 @@ fi
 set_env VNC_BACKEND "$backend"
 set_env RESOLUTION "$resolution"
 set_env VNC_PASSWORD "$password"
-bold "Wrote $ENV_FILE (VNC_BACKEND=$backend, RESOLUTION=$resolution)"
+set_env INSTANCE_NAME "$instance_name"
+# Pin the compose project name so EVERY `docker compose` in this dir (setup's
+# run and later manual ones) uses the same project → same namespaced volume,
+# instead of defaulting to the directory name. Keeps each instance's data put.
+set_env COMPOSE_PROJECT_NAME "$instance_name"
+set_env VNC_PORT "$vnc_port"
+set_env MONITOR_PORT "$monitor_port"
+set_env AUDIO_PORT "$audio_port"
+set_env AUDIO_WS_PORT "$audio_ws_port"
+set_env SUNSHINE_PORT "$sunshine_port"
+bold "Wrote $ENV_FILE (VNC_BACKEND=$backend, INSTANCE_NAME=$instance_name, web port $vnc_port)"
 
 # ── 5. Generate docker-compose.override.yml ──────────────────────────
 kids=()
@@ -136,10 +223,34 @@ if [ "$has_nvidia" = 1 ]; then
     kids+=("              count: 1")
     kids+=("              capabilities: [gpu]")
 fi
+# Sunshine's port block is host-specific (depends on the per-instance base port)
+# and compose can't do arithmetic, so emit it here. Moonlight derives all ports
+# as fixed offsets from the base, so we must publish the whole [-5, +21] range.
+# Only for VIDEO-ONLY sunshine: full-input uses network_mode: host (below),
+# where published ports are ignored (Sunshine binds host ports directly).
+if [ "$backend" = sunshine ] && [ "$sunshine_uinput" = 0 ]; then
+    sp="$sunshine_port"
+    kids+=("    ports:")
+    kids+=("      - \"$((sp - 5)):$((sp - 5))/tcp\"")   # HTTPS
+    kids+=("      - \"$sp:$sp/tcp\"")                    # HTTP
+    kids+=("      - \"$((sp + 1)):$((sp + 1))/tcp\"")    # Web UI (pairing/creds)
+    kids+=("      - \"$((sp + 21)):$((sp + 21))/tcp\"")  # RTSP
+    kids+=("      - \"$((sp + 9)):$((sp + 9))/udp\"")    # Video
+    kids+=("      - \"$((sp + 10)):$((sp + 10))/udp\"")  # Control
+    kids+=("      - \"$((sp + 11)):$((sp + 11))/udp\"")  # Audio
+    kids+=("      - \"$((sp + 13)):$((sp + 13))/udp\"")  # Mic
+fi
 dev_lines=()
 [ "$has_dri" = 1 ] && dev_lines+=("      - /dev/dri:/dev/dri")
-if [ "$backend" = sunshine ] && [ "$has_uinput" = 1 ]; then
+# Only pass /dev/uinput when explicitly allowed (headless host, or the user
+# accepted the desktop-hijack risk). Video-only test mode omits it entirely.
+if [ "$backend" = sunshine ] && [ "$sunshine_uinput" = 1 ]; then
     dev_lines+=("      - /dev/uinput:/dev/uinput")
+    # /dev/net/tun lets `pasta` give the Ankama launcher a private netns when
+    # ZAAP_ISOLATE=1 (multi-instance: keeps each launcher's hardcoded Zaap IPC
+    # ports 26116/26117 from colliding under network_mode: host). Harmless when
+    # ZAAP_ISOLATE is off.
+    [ -e /dev/net/tun ] && dev_lines+=("      - /dev/net/tun:/dev/net/tun")
 fi
 if [ "${#dev_lines[@]}" -gt 0 ]; then
     kids+=("    devices:")
@@ -148,12 +259,36 @@ fi
 gid_lines=()
 [ -n "$video_gid" ]  && gid_lines+=("      - \"$video_gid\"")
 [ -n "$render_gid" ] && gid_lines+=("      - \"$render_gid\"")
-if [ "$backend" = sunshine ] && [ -n "$input_gid" ]; then
+if [ "$backend" = sunshine ] && [ "$sunshine_uinput" = 1 ] && [ -n "$input_gid" ]; then
     gid_lines+=("      - \"$input_gid\"")
 fi
 if [ "${#gid_lines[@]}" -gt 0 ]; then
     kids+=("    group_add:")
     kids+=("${gid_lines[@]}")
+fi
+
+# Sunshine full input: getting Moonlight input to the game needs the whole
+# chain — Sunshine creates virtual devices via /dev/uinput; the kernel makes
+# evdev nodes; the container's Xorg must hot-plug them (libinput). Two
+# requirements that aren't obvious:
+#   - network_mode: host — kernel udev uevents are delivered per network
+#     namespace, so a bridged container's Xorg/udev NEVER see the hot-plug. Host
+#     netns is the only reliable way; published ports are then ignored (Sunshine
+#     binds host ports directly via SUNSHINE_PORT).
+#   - bind /dev/input + allow char major 13 so the container can read the nodes.
+# ⚠ This exposes the HOST's real input devices and lets input hijack the host —
+#   headless host only (or accept the desktop hijack while testing).
+if [ "$backend" = sunshine ] && [ "$sunshine_uinput" = 1 ]; then
+    kids+=("    network_mode: host")
+    kids+=("    volumes:")
+    kids+=("      - /dev/input:/dev/input")
+    kids+=("    device_cgroup_rules:")
+    kids+=("      - 'c 13:* rmw'")
+    # NET_ADMIN lets `pasta` set up the launcher's private netns/tap when
+    # ZAAP_ISOLATE=1 (multi-instance). Appended to the committed caps; unused
+    # when ZAAP_ISOLATE is off.
+    kids+=("    cap_add:")
+    kids+=("      - NET_ADMIN")
 fi
 
 {
@@ -178,9 +313,15 @@ case "$run" in
         echo
         bold "Done."
         if [ "$backend" = sunshine ]; then
-            info "Connect with Moonlight; pair at https://<host>:47990"
+            info "Connect with Moonlight (base port $sunshine_port); pair at https://<host>:$((sunshine_port + 1))"
+            if [ "$sunshine_uinput" = 1 ]; then
+                info "FULL input mode — only safe on a headless host."
+            else
+                info "VIDEO-ONLY mode — stream works for testing; no in-game control."
+                info "For input, run on a headless host and re-run setup."
+            fi
         else
-            info "Open http://localhost:$(get_env VNC_PORT 2>/dev/null || echo 8080)"
+            info "Open http://localhost:$vnc_port"
         fi
         ;;
     *)

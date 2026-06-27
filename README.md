@@ -65,6 +65,69 @@ Ejecuta el launcher y el juego **Dofus** dentro de un contenedor Docker, con acc
 6. Inicia sesión en el launcher de Ankama y lanza Dofus.
    - Si el launcher pide abrir un navegador (OAuth/2FA/captcha), el contenedor incluye Chromium y se abrirá automáticamente dentro del escritorio virtual.
 
+> **Atajo recomendado:** ejecuta `./setup.sh`. Lista los backends, pregunta
+> resolución/contraseña, nombre e índice de instancia, detecta GPU/GIDs/uinput
+> **y si tu host tiene un escritorio activo**, y genera `.env` +
+> `docker-compose.override.yml` (host-specific, no se commitea).
+
+## Backends de streaming
+
+El backend se elige con `VNC_BACKEND` (o `./setup.sh`):
+
+| Backend | Cliente | GPU del juego | Notas |
+|---------|---------|---------------|-------|
+| `tigervnc` (**default**) | navegador | VirtualGL (OpenGL) | Codificación Tight nítida. Seguro en cualquier host. |
+| `kasmvnc` | navegador | DRI3 `-hw3d` | UI propia; con pérdida (puede verse pixelado). |
+| `x11vnc` | navegador | VirtualGL | Experimental. |
+| `sunshine` | app **Moonlight** | VirtualGL + encode **VA-API en GPU** | H.264/HEVC, baja latencia. **Solo host headless** (ver abajo). |
+
+### Sunshine + Moonlight — ⚠ solo en host headless
+
+Sunshine codifica la sesión en la GPU y la transmite por el protocolo de
+Moonlight (no navegador). El **vídeo** funciona muy bien, pero la **entrada
+(teclado/ratón)** es el problema:
+
+`/dev/uinput` **no está aislado por namespace** — es un dispositivo global del
+kernel del host. Los dispositivos de entrada virtuales que Sunshine crea se
+registran en el **subsistema de entrada del host**, así que en una máquina con
+escritorio activo **el X/Wayland del host captura esa entrada y secuestra tu
+ratón real**. Por eso Sunshine está pensado **solo para un host headless**
+(servidor sin sesión gráfica).
+
+- En un **host con escritorio** (tu PC diario): usa un backend de navegador
+  (TigerVNC). `setup.sh` detecta el escritorio y, si eliges Sunshine, ofrece un
+  **modo de prueba solo-vídeo** (omite `/dev/uinput`): puedes medir
+  latencia/FPS/calidad del stream **sin** secuestrar el ratón, pero no podrás
+  controlar el juego desde Moonlight.
+- En un **host headless** (o aceptando el secuestro): entrada completa. `setup.sh`
+  genera el modo full-input, que usa **`network_mode: host`** (necesario: los
+  eventos udev se entregan por namespace de red, así que un contenedor en bridge
+  nunca ve los dispositivos de entrada de Sunshine), bind de `/dev/input`,
+  `/dev/uinput` y `device_cgroup_rules`. Empareja en
+  `https://<host>:$((SUNSHINE_PORT+1))` (por defecto `47990`) y conéctate con
+  Moonlight (puerto base `SUNSHINE_PORT`).
+- Requiere `sudo modprobe uinput` en el host (y persistirlo en
+  `/etc/modules-load.d/uinput.conf`).
+- ⚠ El modo full-input también **expone los dispositivos de entrada reales del
+  host** al contenedor (otra razón para usar host headless).
+
+## Multi-instancia (multiboxing de Dofus)
+
+Cada instancia es un **proyecto compose separado** (su propia carpeta/clon +
+`.env`, generado por `./setup.sh`). Todo lo que colisionaría está
+parametrizado: nombre de contenedor (`INSTANCE_NAME`), proyecto/volumen
+(`COMPOSE_PROJECT_NAME`, el volumen `dofus_home` se aísla por proyecto) y los
+puertos del host, desplazados por **índice × 100** (web 8080+, monitor 5000+,
+audio 3000+, base de Sunshine 47989+). Los backends de **navegador** se
+multiboxean en cualquier host; **Sunshine multi-instancia es solo headless**.
+
+```bash
+# Instancia 1
+git clone <repo> dofus1 && cd dofus1 && ./setup.sh   # índice 0
+# Instancia 2
+git clone <repo> dofus2 && cd dofus2 && ./setup.sh   # índice 1 → puertos +100
+```
+
 ## Configuración
 
 Todas las opciones se definen en el archivo `.env`:
@@ -77,7 +140,11 @@ Todas las opciones se definen en el archivo `.env`:
 | `DISPLAY_NUM` | Número de display X11 | `1` |
 | `VNC_PASSWORD` | Contraseña del VNC | `dofus123` |
 | `VNC_PORT` | Puerto del VNC/web | `8080` |
-| `VNC_BACKEND` | Backend VNC: `tigervnc` (default), `native` (alias), `kasmvnc` (legacy) | `tigervnc` |
+| `VNC_BACKEND` | Backend de streaming: `tigervnc` (default), `kasmvnc` (legacy), `x11vnc` (experimental), `sunshine` (Moonlight, **solo host headless**) | `tigervnc` |
+| `INSTANCE_NAME` | Nombre único del contenedor (multi-instancia) | `dofus` |
+| `COMPOSE_PROJECT_NAME` | Proyecto compose (aísla el volumen por instancia) | `dofus` |
+| `MONITOR_PORT` | Puerto del panel de monitorización | `5000` |
+| `SUNSHINE_PORT` | Puerto base de Sunshine (Moonlight deriva el resto) | `47989` |
 | `KASM_INTERNAL_PORT` | Puerto interno de KasmVNC en modo `kasmvnc` | `8081` |
 | `RFB_PORT` | Puerto RFB de TigerVNC | `5901` |
 | `AUDIO_PORT` | Puerto del stream de audio legacy MP3 | `3000` |

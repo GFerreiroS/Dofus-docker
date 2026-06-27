@@ -87,8 +87,14 @@ RUN apt-get update \
     xserver-xorg-core \
     xserver-xorg-video-amdgpu \
     xserver-xorg-video-dummy \
+    xserver-xorg-input-libinput \
     x11vnc \
+    passt \
     && rm -rf /var/lib/apt/lists/*
+# passt provides `pasta`: runs the Ankama launcher in a private network
+# namespace (opt-in ZAAP_ISOLATE=1) so its hardcoded Zaap IPC ports
+# 26116/26117 are per-instance under network_mode: host — see
+# scripts/ankama-launcher.sh and docs/multi-instance-sunshine.md.
 
 # ── VirtualGL (GPU-accelerated OpenGL for remote displays) ──────────
 ARG VIRTUALGL_VERSION=3.1.4
@@ -122,10 +128,15 @@ RUN mkdir -p /opt/backends/vnc/novnc \
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-${NOVNC_VERSION}
 
 # ── Sunshine (GPU-encoded streaming backend; connect with Moonlight) ─
-# Pinned to the last release that ships a Debian 12 (bookworm) .deb — newer
-# releases only build for trixie/Ubuntu. Bump base image to debian:13 to use a
-# newer Sunshine. Override SUNSHINE_DEB_URL if needed.
-ARG SUNSHINE_VERSION=v2025.628.4510
+# Pinned to the last KNOWN-GOOD release for mouse input. v2025.628.4510 (the
+# previous pin) introduced a pointer-coordinate scaling regression in
+# input.cpp::passthrough() that confines the Moonlight cursor to a quadrant /
+# pins it to a corner — LizardByte/Sunshine#4273, STILL OPEN as of 2026-06, no
+# released fix, present in every release since. So "use the latest" does NOT
+# help, and it's a code bug (not OS) so debian:13 wouldn't help either.
+# v2025.122.141614 is the last release before the regression and still ships a
+# bookworm .deb, so we stay on debian:12. Override SUNSHINE_DEB_URL if needed.
+ARG SUNSHINE_VERSION=v2025.122.141614
 ARG SUNSHINE_DEB_URL="https://github.com/LizardByte/Sunshine/releases/download/${SUNSHINE_VERSION}/sunshine-debian-bookworm-amd64.deb"
 RUN wget -q "${SUNSHINE_DEB_URL}" -O /tmp/sunshine.deb \
     && apt-get update \

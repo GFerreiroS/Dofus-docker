@@ -51,10 +51,42 @@ optionally opens `/audio-ws` for native PCM audio.
 ## Setup / backend selection
 
 `./setup.sh` is the entry point: it lists backends from `backends/registry/*.env`,
-asks for backend + resolution + password, auto-detects host GPU/group-GIDs/uinput,
-writes `.env`, and generates `docker-compose.override.yml` (gitignored, host-specific).
-`docker-compose.yml` is a **pure template** — no host-specific values; the override
-supplies `/dev/dri`, group GIDs, NVIDIA `deploy`, and `/dev/uinput` (sunshine).
+asks for backend + resolution + password + **instance name/index**, auto-detects host
+GPU/group-GIDs/uinput, writes `.env`, and generates `docker-compose.override.yml`
+(gitignored, host-specific). `docker-compose.yml` is a **pure template** — no
+host-specific values; the override supplies `/dev/dri`, group GIDs, NVIDIA `deploy`,
+`/dev/uinput` (sunshine), and the **computed Sunshine port block**.
+
+### Multi-instance (Dofus multiboxing)
+
+Run several copies as **separate compose projects** (each its own directory/clone +
+`.env`). The values that would collide are all parameterized:
+- `INSTANCE_NAME` → unique `container_name` (default `dofus`).
+- `COMPOSE_PROJECT_NAME` → pinned in `.env` so every `docker compose` in that dir
+  uses the same project → same auto-namespaced `dofus_home` volume (each instance
+  keeps its own Ankama/account data; no extra config).
+- Host ports offset by **instance index × 100**: `VNC_PORT`=8080+, `MONITOR_PORT`=5000+,
+  `AUDIO_PORT`=3000+, `AUDIO_WS_PORT`=3001+, `SUNSHINE_PORT`=47989+. The monitor and
+  Sunshine both read their port from env. Moonlight derives the rest from the base.
+- **Browser backends (tigervnc/kasmvnc) multibox anywhere** — input goes only into
+  that container's own Xvnc. **Sunshine multi-instance is headless-host-only** and its
+  per-instance input isolation is an open problem (see uinput caveat below).
+- **Launcher IPC collision (sunshine only):** the Ankama launcher's Zaap server binds
+  **hardcoded** `127.0.0.1:26116`+`26117` (`ZAAP_PORT` only moves the *game's* `--port`,
+  not the server — verified). Under `network_mode: host` every instance — and any
+  **host-native** Ankama launcher — shares that loopback → `EADDRINUSE` → in-game
+  "can't connect to the launcher." Fix = **`ZAAP_ISOLATE=1`**: run the launcher (+game)
+  in a private netns via `pasta` so `localhost` is per-instance. Opt-in, default off,
+  preflight-falls-back if pasta/`/dev/net/tun`/caps are missing (never breaks the
+  single-instance or VNC paths). Full **input** isolation is still blocked upstream
+  (Sunshine has no `UNIQ` env — LizardByte#793). See `docs/multi-instance-sunshine.md`.
+- **Sunshine audio:** `audio_sink = dofus_null` makes Sunshine's recorder capture
+  `dofus_null.monitor` — verified live (the `sunshine-record` source-output reads it,
+  and a tone played into `dofus_null` is heard in Moonlight). So the game stays pinned
+  to `dofus_null` for ALL backends (`ankama-launcher.sh`). Sunshine ALSO creates
+  `sink-sunshine-stereo` and makes it the PulseAudio *default* sink during a session,
+  but it does NOT record that — a red herring; pinning the game off `dofus_null` breaks
+  audio. "No audio" almost always = the game isn't actually running (launcher IPC).
 
 ## VNC backends (layered / registry-driven)
 
@@ -71,7 +103,7 @@ unknown→`tigervnc`.
 | **`tigervnc`** (DEFAULT) | browser | `tigervnc.conf`, `backends/vnc/tigervnc/start.sh` | **Yes — via VirtualGL** (`vglrun -d egl0`, OpenGL) | Active default; crisp Tight encoding |
 | **`kasmvnc`** | browser | `kasmvnc.conf`, `backends/vnc/kasmvnc/start.sh` | Yes — `-hw3d` DRI3 | Own web UI on `VNC_PORT` (no gateway); lossy |
 | **`x11vnc`** / `native` | browser | `start-xorg/x11vnc/openbox.sh` | Via VirtualGL | Experimental (was the fixed "black/squared" path) |
-| **`sunshine`** | **Moonlight app** | `sunshine.conf`, `backends/sunshine/` | Via VirtualGL; **GPU-encoded stream** (VA-API) | GPU H.264/HEVC, low latency. UNTESTED — see below |
+| **`sunshine`** | **Moonlight app** | `sunshine.conf`, `backends/sunshine/` | Via VirtualGL; **GPU-encoded stream** (VA-API) | Video works; **input leaks to host — headless-host-only** (see below) |
 
 How it fits together for `tigervnc`: TigerVNC runs its own `Xvnc` + `openbox-session`
 and serves RFB on `RFB_PORT`; the **gateway** (`vnc-gateway`) serves the web UI on
@@ -87,20 +119,62 @@ own audio capture from `dofus_null`). Audio: a dedicated `pulseaudio` supervisor
 program (`scripts/start-pulse.sh`) now starts PulseAudio + the `dofus_null` sink for
 **all** backends; the VNC audio servers reuse it instead of starting their own.
 
-### Sunshine — VA-API GPU encode CONFIRMED on RX 6950 XT (2026-06-26)
-Sunshine starts and uses the AMD GPU: `h264_vaapi` + `hevc_vaapi` via Mesa VA-API,
-X11 screencast. Notes:
-- **Version pin:** `debian:12-slim` (bookworm) base → must use Sunshine
-  `v2025.628.4510` (last release with a bookworm `.deb`; newer = trixie/Ubuntu only).
-  See `SUNSHINE_VERSION` in the Dockerfile. To use newer Sunshine, bump base to
-  `debian:13`.
+### Sunshine — VA-API GPU encode works; INPUT leaks to the host (2026-06-27)
+Video/encode is confirmed on the AMD GPU: `h264_vaapi` + `hevc_vaapi` via Mesa
+VA-API, X11 screencast. **Input is the problem** (see the uinput caveat below).
+Notes:
+- **Version pin (input-critical):** Sunshine `v2025.122.141614` — the last
+  **known-good** release for Moonlight mouse input. `v2025.628.4510` (the previous
+  pin) introduced a pointer-coordinate scaling regression in
+  `input.cpp::passthrough()` that confines/pins the cursor to a screen quadrant
+  (**LizardByte/Sunshine#4273**, still OPEN as of 2026-06, no released fix, present
+  in every release since). So bumping to "latest" does NOT fix it, and it's a code
+  bug so `debian:13` wouldn't help either. `v2025.122.141614` still ships a
+  bookworm `.deb`, so we stay on `debian:12-slim`. See `SUNSHINE_VERSION` in the
+  Dockerfile.
 - Benign log noise (ignore): AV1 encode unsupported on navi21; libayatana tray
   "session bus / AT_SECURE" (binary has file caps); "Failed to create client:
   Daemon not running" first-run message.
 - Remaining manual steps (one-time): `sudo modprobe uinput` on the host (input);
-  set admin creds at `https://<host>:47990`; pair Moonlight via PIN.
+  set admin creds at `https://<host>:$((SUNSHINE_PORT+1))`; pair Moonlight via PIN.
 - GPU/device passthrough comes from `docker-compose.override.yml` (gitignored):
-  `/dev/dri` + `/dev/uinput` + group GIDs video/render/input.
+  `/dev/dri` + `/dev/uinput` + group GIDs video/render/input + the port block.
+- Base port is `SUNSHINE_PORT` (default 47989); `backends/sunshine/start.sh` writes
+  `port = $SUNSHINE_PORT` into the user conf each boot so it tracks the env.
+
+#### Sunshine input — SOLVED, but HEADLESS-HOST-ONLY (2026-06-27)
+`/dev/uinput` is **not namespaced** — it's a global host kernel device. The virtual
+mouse/keyboard Sunshine creates register with the **host** kernel input subsystem, so on
+a host running a desktop the **host X/Wayland also grabs them and the injected input
+hijacks the real pointer** (observed: "can't click anywhere, even on the host"). That's
+intrinsic and unavoidable on a desktop host → **Sunshine is headless-host-only.**
+
+Getting Moonlight input to actually reach the *game in the container* needed a full
+chain (all wired for `VNC_BACKEND=sunshine`, `sunshine_uinput=1` in setup.sh):
+1. **`network_mode: host`** — THE non-obvious one. Kernel udev uevents are delivered
+   **per network namespace**, so a bridged container's Xorg/udev NEVER see Sunshine's
+   devices hot-plug. Host netns is the only reliable fix. (Published ports are then
+   ignored; Sunshine binds host ports directly via `SUNSHINE_PORT`.)
+2. **`xserver-xorg-input-libinput`** installed (Dockerfile) + Xorg `AutoAddDevices
+   "true"` (start-xorg.sh, sunshine only) so Xorg attaches input devices.
+3. **udevd running** (`start-xorg.sh` starts `systemd-udevd --daemon` + a `udevadm
+   trigger` for the sunshine backend) so Xorg hot-plugs the devices.
+4. **`usermod -aG input dofus`** (entrypoint, sunshine) — the durable uinput-access fix:
+   the udevd we start re-applies the host rule that resets `/dev/uinput` to `0660
+   root:input`, reverting any `chmod`, but group membership survives. NOTE: it's the
+   **container's** `input` GID (e.g. 104), not the host's — a Docker `group_add` on the
+   host input GID does NOT survive supervisor's `initgroups` drop to `dofus`.
+5. **Device access**: override passes `/dev/uinput`, binds `/dev/input` (new evdev nodes
+   appear there), and `device_cgroup_rules: 'c 13:* rmw'`.
+Verified end-to-end: Xorg logs `Using input driver 'libinput' for 'Mouse passthrough
+(absolute)'/'Keyboard passthrough'` and input drives the game.
+
+- **TigerVNC/KasmVNC/x11vnc inject straight into the container's X display** and never
+  touch host input — safe on a desktop host. This is why the default is, and stays,
+  TigerVNC. ⚠ Binding `/dev/input` also exposes the host's real input devices to the
+  container — another reason Sunshine is headless-only.
+- Multi-instance Sunshine still needs per-instance input isolation (instance-A vs
+  instance-B sharing the host seat) — the games-on-whales/Wolf problem, still open.
 
 ### Decision (maintainer, 2026-06-26) — IMPLEMENTED
 - **Default = TigerVNC + VirtualGL.** Chosen because the maintainer finds KasmVNC's
@@ -145,8 +219,10 @@ X11 screencast. Notes:
   FATAL "Exited too quickly"). The launcher uses `--disable-gpu`; the game's GPU
   accel comes from wrapping the game (via the launcher) with `vglrun`.
 - GPU device access needs the container user in the host's `video`/`render`
-  groups — `docker-compose.yml` hardcodes host GIDs `983`/`987` (RX 6950 XT host)
-  and adds `SYS_ADMIN`/`SYS_RAWIO` caps. **Not portable** — adjust per host.
+  groups — `setup.sh` detects those GIDs and writes them to `group_add` in the
+  gitignored `docker-compose.override.yml` (per host). The committed
+  `docker-compose.yml` only adds the portable `SYS_ADMIN`/`SYS_RAWIO` caps; all
+  host-specific GIDs/devices/ports live in the override.
 - Chromium/launcher require `--no-sandbox` in Docker; `/usr/local/bin/chromium`
   is a wrapper that adds it and strips inherited VirtualGL `LD_PRELOAD`.
 - Launcher login (OAuth/2FA/captcha) opens an external URL via `xdg-open`.
@@ -227,6 +303,17 @@ X11 screencast. Notes:
   and switching backends is one env var. (`backends/vnc/backend.sh` is a stub
   toward this; currently orphaned.) Proposed tree: `core/` + `backends/{tigervnc,
   kasmvnc,sunshine,webrtc}/` + `config/ scripts/ docker/ docs/`.
+- **Multi-instance Sunshine input isolation (FUTURE GOAL)** — run several Sunshine
+  instances with isolated mouse/keyboard. Blocked because the Linux **input
+  subsystem isn't namespaced**: every device created via the global `/dev/uinput`
+  is visible host-wide, and inputtino stamps all instances' devices with identical
+  names/product-ids and **no per-instance `UNIQ`** (LizardByte#793), so they can't
+  be told apart. Path: build a **UNIQ-patched Sunshine/inputtino** (set `UNIQ` from
+  an env var) + a per-container device-routing shim (selective `mknod` + fake-udev
+  à la games-on-whales/Wolf) so each container's Xorg attaches only its own
+  devices. Until then: **multibox on TigerVNC** (XTEST into each Xvnc = no
+  cross-talk); Sunshine stays single-instance. Note `1× Sunshine + N× VNC` is fine
+  — VNC never touches uinput/`/dev/input`. See `docs/multi-instance-sunshine.md`.
 
 ## Working in this repo
 

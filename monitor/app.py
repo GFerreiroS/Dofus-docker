@@ -226,4 +226,5 @@ if __name__ == "__main__":
     # Primera recolección para inicializar cpu_percent
     collect_metrics()
     threading.Thread(target=collector_loop, daemon=True).start()
-    app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
+    port = int(os.environ.get("MONITOR_PORT", "5000"))
+    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)
