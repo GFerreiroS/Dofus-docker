@@ -2,7 +2,7 @@
 #
 # Interactive setup for the Dofus container.
 #
-# - Lets you pick a streaming backend (read from backends/registry/*.env).
+# - Lets you pick a streaming backend (read from backends/*/backend.env).
 # - Asks a few key options (resolution, password).
 # - Auto-detects host GPU devices / group GIDs / uinput.
 # - Writes .env and a host-specific docker-compose.override.yml, keeping
@@ -12,7 +12,7 @@
 
 cd "$(dirname "$0")" || exit 1
 
-REGISTRY_DIR="backends/registry"
+BACKENDS_DIR="backends"
 ENV_FILE=".env"
 OVERRIDE_FILE="docker-compose.override.yml"
 
@@ -43,8 +43,8 @@ ask() {  # ask "Prompt" "default" -> echoes answer (default if empty)
 bold "Dofus container setup"
 echo
 
-if [ ! -d "$REGISTRY_DIR" ]; then
-    echo "ERROR: $REGISTRY_DIR not found. Run this from the project root." >&2
+if [ ! -d "$BACKENDS_DIR" ]; then
+    echo "ERROR: $BACKENDS_DIR not found. Run this from the project root." >&2
     exit 1
 fi
 
@@ -59,9 +59,9 @@ bold "1) Choose a streaming backend:"
 names=()
 descs=()
 i=0
-for f in "$REGISTRY_DIR"/*.env; do
+for f in "$BACKENDS_DIR"/*/backend.env; do
     [ -f "$f" ] || continue
-    name="$(basename "$f" .env)"
+    name="$(basename "$(dirname "$f")")"
     desc="$( . "$f"; printf '%s' "${DESC:-$name}" )"
     client="$( . "$f"; printf '%s' "${CLIENT:-}" )"
     names+=("$name")
@@ -293,7 +293,7 @@ if [ "$backend" = sunshine ] && [ "$sunshine_uinput" = 1 ]; then
     kids+=("      - NET_ADMIN")
 fi
 
-# WebRTC backend = its OWN image (docker/webrtc/Dockerfile): GPU-native
+# WebRTC backend = its OWN image (backends/webrtc/Dockerfile): GPU-native
 # gst-wayland-display (headless Smithay) + Xwayland + webrtcsink, wholly separate
 # from the debian image the other backends share. Point compose at that Dockerfile
 # + a distinct image tag, and publish the signalling WebSocket port (the web UI
@@ -310,7 +310,7 @@ fi
 if [ "$backend" = webrtc ]; then
     kids+=("    build:")
     kids+=("      context: .")
-    kids+=("      dockerfile: docker/webrtc/Dockerfile")
+    kids+=("      dockerfile: backends/webrtc/Dockerfile")
     kids+=("    image: ${instance_name}-webrtc")
     kids+=("    environment:")
     kids+=("      - SIGNAL_PORT=$signal_port")

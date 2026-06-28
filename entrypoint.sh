@@ -43,7 +43,7 @@ if [ "$USER_ID" != "1000" ] || [ "$GROUP_ID" != "1000" ]; then
     groupmod -g "$GROUP_ID" dofus 2>/dev/null || true
     usermod -u "$USER_ID" -g "$GROUP_ID" dofus 2>/dev/null || true
     # Ajustar propiedad de recursos que el usuario dofus necesita leer/ejecutar
-    chown -R dofus:dofus /opt/ankama-launcher-extracted /opt/backends /opt/monitor /home/dofus/.vnc 2>/dev/null || true
+    chown -R dofus:dofus /opt/ankama-launcher-extracted /opt/backends /opt/core /home/dofus/.vnc 2>/dev/null || true
 fi
 
 # ── Ensure runtime directories exist (tmpfs resets /run at container start) ─
@@ -64,13 +64,13 @@ rm -f /home/dofus/.config/chromium/Singleton* 2>/dev/null || true
 # ── Runtime password override ────────────────────────────────────────
 if [ -n "${VNC_PASSWORD}" ]; then
     echo "[entrypoint] Setting VNC password from VNC_PASSWORD env var"
-    su - dofus -c "/opt/scripts/kasmvnc-setpasswd.sh '${VNC_PASSWORD}'"
+    su - dofus -c "/opt/backends/kasmvnc/setpasswd.sh '${VNC_PASSWORD}'"
 fi
 
-# ── Enable backend services from the backend registry ────────────────
-# The Core is backend-agnostic: it reads backends/registry/<backend>.env, which
+# ── Enable backend services from the backend manifest ────────────────
+# The Core is backend-agnostic: it reads backends/<backend>/backend.env, which
 # declares PROGRAMS (the supervisor programs that backend needs). Adding a new
-# backend = drop a registry file + its supervisor conf; no edits here.
+# backend = drop a backends/<name>/ dir (backend.env + supervisor conf); no edits here.
 # Core programs (dbus, pulseaudio, monitor, launcher) are always on.
 set_autostart() {  # $1=program, $2=true|false
     local f="/etc/supervisor/conf.d/$1.conf"
@@ -88,12 +88,12 @@ case "${VNC_BACKEND}" in
     selkies)     VNC_BACKEND="webrtc" ;;
 esac
 
-REGISTRY_DIR="/opt/backends/registry"
-MANIFEST="${REGISTRY_DIR}/${VNC_BACKEND}.env"
+BACKENDS_DIR="/opt/backends"
+MANIFEST="${BACKENDS_DIR}/${VNC_BACKEND}/backend.env"
 if [ ! -f "$MANIFEST" ]; then
     echo "[entrypoint] Unknown VNC_BACKEND='${VNC_BACKEND}', falling back to tigervnc"
     VNC_BACKEND="tigervnc"
-    MANIFEST="${REGISTRY_DIR}/tigervnc.env"
+    MANIFEST="${BACKENDS_DIR}/tigervnc/backend.env"
 fi
 # shellcheck disable=SC1090
 . "$MANIFEST"

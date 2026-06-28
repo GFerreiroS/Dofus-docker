@@ -16,7 +16,7 @@ Living doc for the from-scratch GPU-native `webrtc` backend that targets **smoot
   (zero CPU copies) — the old Selkies `webrtc` capped ~20fps because its
   `ximagesrc`/VirtualGL capture is CPU-bound.
 - **Must NOT change `sunshine` or the VNC backends.** Achieved by giving this
-  backend its **own image** (`docker/webrtc/Dockerfile`, `ubuntu:24.04`) + its own
+  backend its **own image** (`backends/webrtc/Dockerfile`, `ubuntu:24.04`) + its own
   scripts. The `debian:12` image and its scripts stay byte-for-byte.
 - Keep "safe on a desktop host": input goes through the Wayland compositor
   (GStreamer structures), **not uinput** — so no Sunshine-style host-input leak.
@@ -48,7 +48,7 @@ Input: browser → webrtcsink data channel → GStreamer structure (e.g.
    confirm tigervnc/sunshine still build & run unchanged.
 
 ## Current state (Stage 0, ~90% — ONE blocker)
-- Files written: `docker/webrtc/Dockerfile`; `backends/webrtc/{entrypoint,streamer,
+- Files written: `backends/webrtc/Dockerfile`; `backends/webrtc/{entrypoint,streamer,
   session,launcher}.sh`, `backends/webrtc/supervisord.conf`,
   `backends/webrtc/supervisor/{streamer,session}.conf`.
 - Image **`dofus-webrtc:dev` builds (4.53 GB)**. Verified inside it (with
@@ -60,7 +60,7 @@ Input: browser → webrtcsink data channel → GStreamer structure (e.g.
   **libwayland ≥ 1.23**; Ubuntu 24.04 ships **1.22.0**.
 
 ## NEXT STEP (do this first on resume)
-Add a libwayland 1.23.1 build to `docker/webrtc/Dockerfile`, inserted **between the
+Add a libwayland 1.23.1 build to `backends/webrtc/Dockerfile`, inserted **between the
 Rust/cargo-c layer (ends line ~109) and the gst-wayland-display build (line ~111)**,
 then rebuild. Verified-working source URL (HTTP 200):
 `https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.23.1/downloads/wayland-1.23.1.tar.xz`
@@ -85,7 +85,7 @@ and confirm `waylanddisplaysrc ! … ! fakesink` produces frames at 60fps).
 ## Build & test commands (run on the host; Bash tool uses the host's Docker)
 ```bash
 # Build (Rust+apt layers cache; first build ~10–15 min)
-docker build -f docker/webrtc/Dockerfile -t dofus-webrtc:dev .
+docker build -f backends/webrtc/Dockerfile -t dofus-webrtc:dev .
 
 # Inspect plugin/components (ENTRYPOINT runs supervisord, so override it):
 docker run --rm --device /dev/dri --entrypoint bash dofus-webrtc:dev -lc '
@@ -123,7 +123,7 @@ docker run --rm --device /dev/dri --entrypoint bash dofus-webrtc:dev -lc '
   `waylanddisplaysrc` GStreamer input structures (`MouseMoveRelative`, etc. — see
   Wolf `gst-wayland-display.cpp`). May "just work" via GstNavigation propagation, or
   need a small bridge.
-- **Compose/isolation**: webrtc service builds from `docker/webrtc/Dockerfile`; all
+- **Compose/isolation**: webrtc service builds from `backends/webrtc/Dockerfile`; all
   other backends keep `build: .` (debian:12). Keep `network_mode: host` (WebRTC needs
   a direct media path) + `/dev/dri` + render group; NO uinput, NO host-input bind.
 - Decide whether to retire `backends/selkies/` + the Selkies block in the debian

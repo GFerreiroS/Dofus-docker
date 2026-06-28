@@ -16,7 +16,7 @@ VNC_BACKEND=webrtc      # alias: selkies (back-compat)
 ## Separate image (important)
 
 Unlike every other backend, WebRTC runs from its **own image**
-(`docker/webrtc/Dockerfile`, `ubuntu:24.04`) with its own entrypoint + supervisor.
+(`backends/webrtc/Dockerfile`, `ubuntu:24.04`) with its own entrypoint + supervisor.
 The other backends (tigervnc/kasmvnc/x11vnc/sunshine) share the `debian:12` image
 and are **completely untouched** by this backend. `setup.sh` points compose at the
 webrtc Dockerfile (and a distinct image tag) when you pick `webrtc`.

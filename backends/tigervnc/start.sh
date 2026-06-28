@@ -33,7 +33,7 @@ rm -f "/tmp/.X11-unix/X${DISPLAY_NUM}"
 # mkdir -p /home/dofus/.vnc
 # if [ ! -f /home/dofus/.vnc/passwd ] || [ -n "${VNC_PASSWORD}" ]; then
 #     echo "[tigervnc] Setting VNC password..."
-#     /opt/scripts/tigervnc-setpasswd.sh "${VNC_PASSWORD}" || true
+#     /opt/backends/tigervnc/setpasswd.sh "${VNC_PASSWORD}" || true
 # fi
 
 # ── Detect GPU and build extra flags ─────────────────────────────────

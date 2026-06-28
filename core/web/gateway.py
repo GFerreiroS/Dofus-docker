@@ -46,8 +46,8 @@ AUDIO_WS_PORT = int(os.environ.get("AUDIO_WS_PORT", "3001"))
 AUDIO_HTTP_PORT = int(os.environ.get("AUDIO_HTTP_PORT", os.environ.get("AUDIO_PORT", "3000")))
 VNC_PASSWORD = os.environ.get("VNC_PASSWORD", "")
 GATEWAY_DIR = os.path.dirname(os.path.abspath(__file__))
-UI_DIR = os.path.join(GATEWAY_DIR, "..", "ui")
-NOVNC_DIR = os.path.join(GATEWAY_DIR, "..", "novnc")
+UI_DIR = os.path.join(GATEWAY_DIR, "ui")
+NOVNC_DIR = os.path.join(GATEWAY_DIR, "novnc")
 
 _shutdown = asyncio.Event()
 

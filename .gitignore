@@ -9,8 +9,8 @@ CLAUDE.md
 .env
 .env.*
 !.env.example
-# but DO track per-backend registry manifests
-!backends/registry/*.env
+# but DO track per-backend manifests
+!backends/*/backend.env
 
 # Backups & editor cruft
 *.bak

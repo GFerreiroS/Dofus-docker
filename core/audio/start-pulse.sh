@@ -11,7 +11,7 @@ export PULSE_RUNTIME_PATH="/run/user/${USER_ID}"
 mkdir -p "$XDG_RUNTIME_DIR"
 
 # Write the shared low-latency daemon config.
-python3 -c "import sys; sys.path.insert(0,'/opt/backends/vnc/audio'); import pulse; pulse._write_low_latency_config()" || true
+python3 -c "import sys; sys.path.insert(0,'/opt/core/audio'); import pulse; pulse._write_low_latency_config()" || true
 
 # Load the virtual sink once the daemon is up (background).
 (

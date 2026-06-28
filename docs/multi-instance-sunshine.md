@@ -54,7 +54,7 @@ desktop opens the login in a browser that's outside the netns, the redirect
 can't be reached. Test login end-to-end with `ZAAP_ISOLATE=1` before relying on
 it for daily use.
 
-Files: `scripts/ankama-launcher.sh` (wrapper), `scripts/supervisor/launcher.conf`
+Files: `core/launcher/ankama-launcher.sh` (wrapper), `core/supervisor/launcher.conf`
 (env), `entrypoint.sh` (`ZAAP_ISOLATE` default), `Dockerfile` (`passt`),
 `setup.sh` (`/dev/net/tun` + `NET_ADMIN`).
 
@@ -82,7 +82,7 @@ References: [Wolf fake-udev](https://games-on-whales.github.io/wolf/stable/dev/f
 **`dofus_null.monitor`** — verified live: the `sunshine-record` source-output
 reads `dofus_null.monitor`, and a tone played into `dofus_null` is heard in
 Moonlight. So the game stays pinned to **`dofus_null`** for every backend
-(`scripts/ankama-launcher.sh`: `export PULSE_SINK=dofus_null`).
+(`core/launcher/ankama-launcher.sh`: `export PULSE_SINK=dofus_null`).
 
 The confusing part: during a session Sunshine *also* creates
 `sink-sunshine-stereo` and makes it the PulseAudio **default** sink

@@ -107,7 +107,7 @@ RUN wget -q --tries=5 --retry-connrefused "https://github.com/VirtualGL/VirtualG
     && usermod -aG vglusers dofus 2>/dev/null || true
 
 # ── Headless Xorg config (GPU-backed display :0) ────────────────────
-# Generated at runtime by /opt/scripts/start-xorg.sh based on lspci detection
+# Generated at runtime by /opt/core/x11/start-xorg.sh based on lspci detection
 RUN mkdir -p /etc/X11/xorg.conf.d
 
 # ── KasmVNC v1.4.0 (Debian Bookworm amd64) ──────────────────────────
@@ -121,10 +121,10 @@ RUN wget -q "https://github.com/kasmtech/KasmVNC/releases/download/v${KASMVNC_VE
 
 # ── noVNC client (used by TigerVNC backend) ─────────────────────────
 ARG NOVNC_VERSION=1.5.0
-RUN mkdir -p /opt/backends/vnc/novnc \
+RUN mkdir -p /opt/core/web/novnc \
     && wget -q "https://github.com/novnc/noVNC/archive/v${NOVNC_VERSION}.tar.gz" -O /tmp/novnc.tar.gz \
     && tar -xzf /tmp/novnc.tar.gz -C /tmp \
-    && mv /tmp/noVNC-${NOVNC_VERSION}/* /opt/backends/vnc/novnc/ \
+    && mv /tmp/noVNC-${NOVNC_VERSION}/* /opt/core/web/novnc/ \
     && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-${NOVNC_VERSION}
 
 # ── Sunshine (GPU-encoded streaming backend; connect with Moonlight) ─
@@ -145,7 +145,7 @@ RUN wget -q "${SUNSHINE_DEB_URL}" -O /tmp/sunshine.deb \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Directories ──────────────────────────────────────────────────────
-RUN mkdir -p /home/dofus/.vnc /opt/scripts /opt/ankama-launcher /run/dbus \
+RUN mkdir -p /home/dofus/.vnc /opt/ankama-launcher /run/dbus \
     && chown -R dofus:dofus /home/dofus
 
 # ── Ankama Launcher AppImage ─────────────────────────────────────────
@@ -158,30 +158,35 @@ RUN wget -q "${LAUNCHER_URL}" -O /opt/ankama-launcher.AppImage \
     && rm -f ankama-launcher.AppImage \
     && chown -R dofus:dofus /opt/ankama-launcher-extracted
 
-# ── Scripts ──────────────────────────────────────────────────────────
-COPY scripts/xstartup /home/dofus/.vnc/xstartup
-COPY scripts/kasmvnc.yaml /home/dofus/.vnc/kasmvnc.yaml
-COPY scripts/kasmvnc-setpasswd.sh /opt/scripts/kasmvnc-setpasswd.sh
-COPY scripts/tigervnc-setpasswd.sh /opt/scripts/tigervnc-setpasswd.sh
-COPY scripts/start-dbus.sh /opt/scripts/start-dbus.sh
-COPY scripts/setup-gpu.sh /opt/scripts/setup-gpu.sh
-COPY scripts/start-xorg.sh /opt/scripts/start-xorg.sh
-COPY scripts/start-x11vnc.sh /opt/scripts/start-x11vnc.sh
-COPY scripts/start-openbox.sh /opt/scripts/start-openbox.sh
-COPY scripts/start-pulse.sh /opt/scripts/start-pulse.sh
-COPY scripts/ankama-launcher.sh /usr/local/bin/ankama-launcher
-COPY scripts/ankama-launcher.desktop /usr/share/applications/ankama-launcher.desktop
-COPY scripts/healthcheck.sh /opt/scripts/healthcheck.sh
+# ── Core + backend trees → /opt ──────────────────────────────────────
+# The Core (launcher/x11/audio/web/gpu/monitoring) is backend-agnostic; each
+# backend is self-contained under /opt/backends/<name>/. noVNC was downloaded to
+# /opt/core/web/novnc above; COPY merges the rest of the web assets in.
+COPY core /opt/core
+COPY backends /opt/backends
+
+# Fixed-location installs (xstartup/kasmvnc.yaml in ~/.vnc, launcher in PATH).
+COPY core/x11/xstartup /home/dofus/.vnc/xstartup
+COPY backends/kasmvnc/kasmvnc.yaml /home/dofus/.vnc/kasmvnc.yaml
+COPY core/launcher/ankama-launcher.sh /usr/local/bin/ankama-launcher
+COPY core/launcher/ankama-launcher.desktop /usr/share/applications/ankama-launcher.desktop
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /home/dofus/.vnc/xstartup /entrypoint.sh \
-    /opt/scripts/kasmvnc-setpasswd.sh /opt/scripts/tigervnc-setpasswd.sh \
-    /opt/scripts/start-dbus.sh \
-    /opt/scripts/setup-gpu.sh \
-    /opt/scripts/start-xorg.sh /opt/scripts/start-x11vnc.sh /opt/scripts/start-openbox.sh /opt/scripts/start-pulse.sh /usr/local/bin/ankama-launcher /opt/scripts/healthcheck.sh \
-    && chown -R dofus:dofus /home/dofus/.vnc
+RUN chmod +x /entrypoint.sh /home/dofus/.vnc/xstartup /usr/local/bin/ankama-launcher \
+    /opt/core/healthcheck.sh \
+    /opt/core/dbus/start-dbus.sh \
+    /opt/core/gpu/setup-gpu.sh \
+    /opt/core/x11/start-xorg.sh /opt/core/x11/start-openbox.sh \
+    /opt/core/audio/start-pulse.sh /opt/core/audio/websocket_audio.py \
+    /opt/core/audio/http_audio.py /opt/core/audio/pulse.py \
+    /opt/core/web/gateway.py \
+    /opt/backends/tigervnc/start.sh /opt/backends/tigervnc/setpasswd.sh \
+    /opt/backends/kasmvnc/start.sh /opt/backends/kasmvnc/setpasswd.sh \
+    /opt/backends/x11vnc/start.sh \
+    /opt/backends/sunshine/start.sh \
+    && chown -R dofus:dofus /opt/core /opt/backends /home/dofus/.vnc
 
 # ── Default VNC password (change at runtime with VNC_PASSWORD) ───────
-RUN su - dofus -c "/opt/scripts/kasmvnc-setpasswd.sh dofus123"
+RUN su - dofus -c "/opt/backends/kasmvnc/setpasswd.sh dofus123"
 
 # ── Monitoring tools ─────────────────────────────────────────────────
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -193,39 +198,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN pip3 install --break-system-packages --no-cache-dir psutil flask websockets aiohttp
 
-# NOTE: The WebRTC backend runs from its OWN image (docker/webrtc/Dockerfile,
+# NOTE: The WebRTC backend runs from its OWN image (backends/webrtc/Dockerfile,
 # ubuntu:24.04). The old in-image Selkies-GStreamer install was removed when the
 # backend was rewritten as gst-wayland-display + webrtcsink. See docs/webrtc.md.
 
-# ── Monitor application ──────────────────────────────────────────────
-COPY monitor /opt/monitor
-RUN chown -R dofus:dofus /opt/monitor
-
-# ── VNC backend (KasmVNC + native WebSocket audio) ───────────────────
-COPY backends /opt/backends
-RUN chown -R dofus:dofus /opt/backends \
-    && chmod +x /opt/backends/vnc/kasmvnc/start.sh \
-    /opt/backends/vnc/tigervnc/start.sh \
-    /opt/backends/vnc/audio/websocket_audio.py \
-    /opt/backends/vnc/audio/http_audio.py \
-    /opt/backends/vnc/audio/pulse.py \
-    /opt/backends/vnc/gateway/gateway.py \
-    /opt/backends/sunshine/start.sh
-
 # ── Supervisor configuration ─────────────────────────────────────────
-COPY scripts/supervisor/supervisord.conf /etc/supervisor/supervisord.conf
-COPY scripts/supervisor/*.conf /etc/supervisor/conf.d/
+# Core/shared program confs live in core/supervisor/; each IN-IMAGE backend ships
+# its own under backends/<name>/supervisor/. All land in conf.d/; entrypoint.sh
+# toggles autostart per backend. NOTE: webrtc is intentionally excluded — it runs
+# from its own image (backends/webrtc/Dockerfile) and its supervisor confs target
+# /opt/webrtc/* which don't exist here. Adding a new in-image backend = add its
+# conf to the line below.
+COPY core/supervisor/supervisord.conf /etc/supervisor/supervisord.conf
+COPY core/supervisor/*.conf /etc/supervisor/conf.d/
+COPY backends/tigervnc/supervisor/tigervnc.conf \
+     backends/kasmvnc/supervisor/kasmvnc.conf \
+     backends/x11vnc/supervisor/x11vnc.conf \
+     backends/sunshine/supervisor/sunshine.conf \
+     /etc/supervisor/conf.d/
 RUN mkdir -p /var/log/supervisor /var/run
-
-# ── Healthcheck ──────────────────────────────────────────────────────
-COPY scripts/healthcheck.sh /opt/scripts/healthcheck.sh
-RUN chmod +x /opt/scripts/healthcheck.sh
 
 # 8080 VNC web, 5000 monitor, 3000/3001 audio.
 # Sunshine: 47984/47989/47990(web UI)/48010 tcp, 47998-48000/48002/48010 udp.
 EXPOSE 8080 5000 3000 3001 47984 47989 47990 48010 47998/udp 47999/udp 48000/udp 48002/udp 48010/udp
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD /opt/scripts/healthcheck.sh
+    CMD /opt/core/healthcheck.sh
 
 ENTRYPOINT ["/entrypoint.sh"]
