@@ -100,7 +100,7 @@ fi
 echo "[entrypoint] Backend: ${VNC_BACKEND} — ${DESC:-}"
 
 # Every backend-togglable program. Disable all, then enable this backend's set.
-TOGGLABLE="xorg openbox x11vnc tigervnc kasmvnc vnc-gateway audio-ws audio-http sunshine selkies"
+TOGGLABLE="xorg openbox x11vnc tigervnc kasmvnc vnc-gateway audio-ws audio-http sunshine"
 for _p in $TOGGLABLE; do set_autostart "$_p" false; done
 for _p in ${PROGRAMS:-}; do set_autostart "$_p" true; done
 

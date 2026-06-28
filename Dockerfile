@@ -193,80 +193,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN pip3 install --break-system-packages --no-cache-dir psutil flask websockets aiohttp
 
-# ── Selkies-GStreamer (WebRTC backend; connect with a plain browser) ─
-# GPU-encoded (VA-API) WebRTC stream of the X11 desktop, served to a browser —
-# smooth like Sunshine but input is XTEST into the container's own X (no
-# /dev/uinput), so it's safe on a desktop host. Selkies serves its own HTML5
-# app + signaling on one port, so no nginx/gateway is needed (start.sh runs it
-# directly with built-in basic auth). See backends/selkies/ and docs/webrtc.md.
-#
-# MUST come AFTER the monitor pip block: it needs pip3 (python3-pip), and its
-# `websockets<14` force-reinstall has to be the LAST pip op so it wins over the
-# monitor's unpinned `websockets` (Selkies signaling breaks on >=14; our audio-ws
-# handler is single-arg so it stays compatible with 13.x).
-#
-# Pinned for reproducibility (project convention; cf. Sunshine/KasmVNC pins).
-# GStreamer: we use DEBIAN'S system GStreamer (1.22) + python3-gst-1.0, NOT the
-# upstream /opt/gstreamer tarball. Those tarballs are Ubuntu-only and ship the
-# GStreamer Python bindings compiled for Ubuntu's Python (3.10 on 22.04, 3.12 on
-# 24.04); bookworm is Python 3.11, so the bundled `_gi_gst` C extension can't be
-# imported ("cannot import name '_gi_gst'"). The system GStreamer matches our
-# Python and provides vah264enc (VA-API), webrtcbin and libnice. The selkies
-# wheel is pure Python, so it runs fine on it. See docs/webrtc.md.
-ARG SELKIES_VERSION=1.6.2
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        # System GStreamer (Python 3.11 bindings + the plugin set Selkies needs:
-        # vah264enc in -bad, webrtcbin in -bad, ICE via -nice, pulsesrc via
-        # -pulseaudio, ximagesrc via -good).
-        python3-gst-1.0 \
-        gstreamer1.0-plugins-base \
-        gstreamer1.0-plugins-good \
-        gstreamer1.0-plugins-bad \
-        gstreamer1.0-plugins-ugly \
-        gstreamer1.0-libav \
-        gstreamer1.0-nice \
-        gstreamer1.0-pulseaudio \
-        gstreamer1.0-vaapi \
-        gir1.2-gst-plugins-base-1.0 \
-        gir1.2-gst-plugins-bad-1.0 \
-        # Selkies Python/runtime deps.
-        python3-gi \
-        python3-gi-cairo \
-        glib-networking \
-        libsoup-3.0-0 \
-        vainfo \
-        x11-xkb-utils \
-        wmctrl \
-        xsel \
-        xdotool \
-        xcvt \
-        # Build toolchain for the `evdev` C extension: Selkies pins a newer evdev
-        # than bookworm ships (python3-evdev 1.6.1), so pip compiles it from
-        # PyPI. It needs gcc + Python.h (python3-dev) + linux/input.h (libc6-dev
-        # → linux-libc-dev). Purged again at the end of this layer to stay lean.
-        gcc \
-        python3-dev \
-        libc6-dev \
-    && rm -rf /var/lib/apt/lists/* \
-    # Python application: provides the `selkies-gstreamer` entrypoint. Keep the
-    # wheel's PEP 427 filename — pip rejects a renamed .whl ("not a valid wheel
-    # filename").
-    && cd /opt \
-    && curl -fsSL -o "/tmp/selkies_gstreamer-${SELKIES_VERSION}-py3-none-any.whl" "https://github.com/selkies-project/selkies/releases/download/v${SELKIES_VERSION}/selkies_gstreamer-${SELKIES_VERSION}-py3-none-any.whl" \
-    && pip3 install --break-system-packages --no-cache-dir --force-reinstall "/tmp/selkies_gstreamer-${SELKIES_VERSION}-py3-none-any.whl" "websockets<14.0" \
-    && rm -f "/tmp/selkies_gstreamer-${SELKIES_VERSION}-py3-none-any.whl" \
-    # HTML5 web app → /opt/gst-web (Selkies' default --web_root).
-    && cd /opt \
-    && curl -fsSL "https://github.com/selkies-project/selkies/releases/download/v${SELKIES_VERSION}/selkies-gstreamer-web_v${SELKIES_VERSION}.tar.gz" \
-        | tar -xzf - \
-    # Drop the build toolchain (the compiled evdev .so links the runtime libc,
-    # which stays). autoremove only reaps build-only transitive deps; the runtime
-    # libs above are manually-installed and protected.
-    && apt-get purge -y gcc python3-dev libc6-dev \
-    && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
-# The gamepad joystick interposer (.deb) is intentionally NOT installed — Dofus
-# is mouse/keyboard only, and it's the only Selkies piece that would use uinput.
+# NOTE: The WebRTC backend runs from its OWN image (docker/webrtc/Dockerfile,
+# ubuntu:24.04). The old in-image Selkies-GStreamer install was removed when the
+# backend was rewritten as gst-wayland-display + webrtcsink. See docs/webrtc.md.
 
 # ── Monitor application ──────────────────────────────────────────────
 COPY monitor /opt/monitor
@@ -275,15 +204,13 @@ RUN chown -R dofus:dofus /opt/monitor
 # ── VNC backend (KasmVNC + native WebSocket audio) ───────────────────
 COPY backends /opt/backends
 RUN chown -R dofus:dofus /opt/backends \
-    && chmod +x /opt/backends/vnc/backend.sh \
-    /opt/backends/vnc/kasmvnc/start.sh \
+    && chmod +x /opt/backends/vnc/kasmvnc/start.sh \
     /opt/backends/vnc/tigervnc/start.sh \
     /opt/backends/vnc/audio/websocket_audio.py \
     /opt/backends/vnc/audio/http_audio.py \
     /opt/backends/vnc/audio/pulse.py \
     /opt/backends/vnc/gateway/gateway.py \
-    /opt/backends/sunshine/start.sh \
-    /opt/backends/selkies/start.sh
+    /opt/backends/sunshine/start.sh
 
 # ── Supervisor configuration ─────────────────────────────────────────
 COPY scripts/supervisor/supervisord.conf /etc/supervisor/supervisord.conf
