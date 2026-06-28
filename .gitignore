@@ -3,3 +3,4 @@ docker-compose.override.yml
 opencode.md
 CLAUDE.md
 .env
+*.bak

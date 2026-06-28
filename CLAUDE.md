@@ -104,6 +104,7 @@ unknown→`tigervnc`.
 | **`kasmvnc`** | browser | `kasmvnc.conf`, `backends/vnc/kasmvnc/start.sh` | Yes — `-hw3d` DRI3 | Own web UI on `VNC_PORT` (no gateway); lossy |
 | **`x11vnc`** / `native` | browser | `start-xorg/x11vnc/openbox.sh` | Via VirtualGL | Experimental (was the fixed "black/squared" path) |
 | **`sunshine`** | **Moonlight app** | `sunshine.conf`, `backends/sunshine/` | Via VirtualGL; **GPU-encoded stream** (VA-API) | Video works; **input leaks to host — headless-host-only** (see below) |
+| **`webrtc`** / `selkies` | browser (Chrome) | **separate image** `docker/webrtc/Dockerfile` + `backends/webrtc/` | **Native GPU** (gst-wayland-display + Xwayland-rootful, no VirtualGL); **GPU-encoded WebRTC** (VA-API vah264enc) | **REWRITTEN 2026-06-28, WORKING in-browser on RX 6950 XT** — GPU-native gst-wayland-display + webrtcsink (was Selkies); video + input + audio + clipboard paste. **Input via the `control` data channel → GstNavigation → waylanddisplaysrc → Xwayland (no uinput) → desktop-safe & multibox-safe.** See `docs/webrtc.md` |
 
 How it fits together for `tigervnc`: TigerVNC runs its own `Xvnc` + `openbox-session`
 and serves RFB on `RFB_PORT`; the **gateway** (`vnc-gateway`) serves the web UI on
@@ -175,6 +176,63 @@ Verified end-to-end: Xorg logs `Using input driver 'libinput' for 'Mouse passthr
   container — another reason Sunshine is headless-only.
 - Multi-instance Sunshine still needs per-instance input isolation (instance-A vs
   instance-B sharing the host seat) — the games-on-whales/Wolf problem, still open.
+
+### WebRTC backend (Selkies-GStreamer) — SUPERSEDED 2026-06-28
+> **This Selkies description is historical.** The `webrtc` backend was rewritten
+> as a GPU-native gst-wayland-display + webrtcsink pipeline in its own
+> `ubuntu:24.04` image (`docker/webrtc/Dockerfile` + `backends/webrtc/`). The
+> authoritative reference is now **`docs/webrtc.md`**. The Selkies notes below are
+> kept only for context.
+The "smooth *and* stays in the browser" backend the roadmap wanted. Adopted
+**Selkies-GStreamer** (`selkies-project/selkies`, pinned `v1.6.2`) rather than
+building a WebRTC stack from scratch. How it slots in:
+- **Same capture model as Sunshine**: `PROGRAMS="xorg openbox selkies"` reuses the
+  shared Xorg-dummy + openbox + launcher (game GPU via VirtualGL). Selkies captures
+  that X display, GPU-encodes it (**VA-API `vah264enc`**) and streams WebRTC.
+- **Input is the key difference from Sunshine — NOT uinput.** Selkies injects
+  mouse/keyboard via **XTEST straight into the container's own X server** (exactly
+  like TigerVNC/x11vnc), so it never touches the global `/dev/uinput`, never leaks
+  to the host pointer, and **multiboxes like the VNC backends**. The *only* Selkies
+  piece that uses uinput is the gamepad joystick interposer — **intentionally NOT
+  installed** (Dofus is mouse/keyboard). So `webrtc` is safe on a desktop host;
+  setup.sh needs no special-casing (it already gives every backend `/dev/dri` +
+  video/render groups and gates all uinput/host-net logic on `sunshine`).
+- **No gateway, no nginx.** Selkies serves its own HTML5 app (`/opt/gst-web`) +
+  WebSocket signaling on one port; `backends/selkies/start.sh` runs it directly on
+  `VNC_PORT` with Selkies' built-in basic auth (`dofus` / `VNC_PASSWORD`).
+- **Audio** rides the same WebRTC transport: Selkies records the *default* sink's
+  monitor, and `start-pulse.sh` already makes `dofus_null` the default sink (the
+  game is pinned there), so it captures game audio with no extra config.
+- **GStreamer = Debian system packages, NOT the upstream tarball (resolved the
+  hard way, 2026-06-27).** Upstream ships GStreamer GPL tarballs only for **Ubuntu**,
+  and their bundled GStreamer *Python* bindings (`_gi_gst`) are compiled for Ubuntu's
+  Python — 3.10 on 22.04, 3.12 on 24.04. `debian:12` is **Python 3.11**, so the
+  bundled `_gi_gst.cpython-310*.so` can't be imported (`cannot import name
+  '_gi_gst'`); no Ubuntu tarball matches 3.11. Fix = use **Debian's own GStreamer
+  1.22** (`python3-gst-1.0` + `gstreamer1.0-plugins-{base,good,bad,ugly,libav}`
+  + `-nice` for ICE + `-pulseaudio` + `gir1.2-gst-plugins-{base,bad}-1.0` for the
+  `GstWebRTC` typelib). The `selkies_gstreamer` wheel is pure Python, so it runs on
+  the system GStreamer. This keeps `debian:12` intact (rebasing on Ubuntu would
+  break the pinned Sunshine/KasmVNC bookworm `.deb`s). `evdev` (a wheel dep) has no
+  bookworm-new-enough package, so it's pip-compiled with a gcc/python3-dev/libc6-dev
+  toolchain that's **purged in the same layer**.
+- **Encoder** overridable via `SELKIES_ENCODER` (`vah264lpenc` for low-power-only
+  GPUs, `x264enc` to force software). Default `vah264enc`.
+- **WebRTC/ICE networking (make-or-break, fixed 2026-06-27):** "slow to connect +
+  not smooth even on localhost" = media negotiating through the internet. Two fixes,
+  both now default: (1) the webrtc override uses **`network_mode: host`** so the
+  container offers real `127.0.0.1`/LAN **host** ICE candidates (bridged only gives
+  the `172.x` bridge IP + STUN reflexive → a same-host browser routes over the
+  internet); safe because Selkies never touches `/dev/input`/uinput. (2) `start.sh`
+  **clears STUN/TURN** (Selkies defaults STUN→Google, TURN→public `openrelay` relay,
+  which is actively harmful same-host) — re-enable via `SELKIES_STUN_HOST`/
+  `SELKIES_TURN_*` for remote/NAT. Also: **use Chrome, not Firefox** (Firefox H.264
+  WebRTC decode is weak → stutter). Verify with `typ host` candidates in selkies.log.
+- **Verified on HW (2026-06-27):** the container builds, Selkies runs and listens on
+  `:8080` (basic auth `dofus`/`VNC_PASSWORD` → 401/200), and `vainfo` confirms
+  `VAProfileH264High: VAEntrypointEncSlice` on the RX 6950 XT with the pipeline
+  touching `amdgpu`. **Still to confirm by actually playing:** end-to-end browser
+  video/input into the game and latency vs. TigerVNC.
 
 ### Decision (maintainer, 2026-06-26) — IMPLEMENTED
 - **Default = TigerVNC + VirtualGL.** Chosen because the maintainer finds KasmVNC's

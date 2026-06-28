@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<!--
+  Dofus WebRTC client. Loads the official gstwebrtc-api (served under
+  /gstwebrtc-api/), auto-subscribes to the "dofus" producer published by
+  webrtcsink, renders its video full-bleed, and wires the RemoteController to the
+  <video> so mouse + keyboard ride the WebRTC data channel (GstNavigation ->
+  smithay -> Xwayland, no uinput). window.SIGNAL_PORT is injected by the web server.
+
+  This build is heavily instrumented: every stage (signalling WS, producer
+  discovery, consumer session state, and the raw RTCPeerConnection ICE/connection
+  state + candidates) is logged to the browser console AND to an on-screen panel,
+  so failures are diagnosable without DevTools.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Dofus</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
+    #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+    video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; background: #000; outline: none; }
+    #overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #cfd8dc; gap: 14px; background: #0b0f12; transition: opacity .4s; text-align: center; padding: 24px; }
+    #overlay.hidden { opacity: 0; pointer-events: none; }
+    #overlay h1 { font-weight: 600; font-size: 20px; margin: 0; }
+    #overlay p { margin: 0; opacity: .7; font-size: 14px; }
+    .spinner { width: 34px; height: 34px; border: 3px solid #263238; border-top-color: #4fc3f7; border-radius: 50%; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #hint { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); color: #90a4ae; font-size: 12px; background: rgba(0,0,0,.45); padding: 4px 10px; border-radius: 6px; opacity: .8; z-index: 5; }
+    /* Quality panel */
+    #gear { position: fixed; top: 10px; right: 10px; z-index: 10; width: 38px; height: 38px; border: none; border-radius: 8px; background: rgba(0,0,0,.5); color: #cfd8dc; font-size: 20px; cursor: pointer; }
+    #gear:hover { background: rgba(0,0,0,.75); }
+    #panel { position: fixed; top: 56px; right: 10px; z-index: 10; width: 250px; background: rgba(16,20,24,.96); color: #cfd8dc; font-size: 13px; border-radius: 10px; padding: 14px 16px; display: none; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+    #panel.open { display: block; }
+    #panel h2 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+    #panel label { display: block; margin: 12px 0 4px; opacity: .85; }
+    #panel .row { display: flex; align-items: center; gap: 8px; }
+    #panel input[type=range] { flex: 1; }
+    #panel select { width: 100%; background: #0b0f12; color: #cfd8dc; border: 1px solid #37474f; border-radius: 6px; padding: 5px; }
+    #panel .val { min-width: 56px; text-align: right; }
+    #apply { margin-top: 14px; width: 100%; padding: 8px; border: none; border-radius: 6px; background: #2979ff; color: #fff; font-weight: 600; cursor: pointer; }
+    #apply:hover { background: #1565ff; }
+    #panel .note { margin-top: 8px; font-size: 11px; opacity: .55; line-height: 1.4; }
+    /* Debug log panel */
+    #logwrap { position: fixed; left: 0; bottom: 0; z-index: 8; width: min(680px, 100%); max-height: 42vh; display: flex; flex-direction: column; }
+    #logbar { display: flex; gap: 8px; align-items: center; background: rgba(0,0,0,.6); padding: 3px 8px; font-size: 11px; color: #90a4ae; }
+    #logbar button { background: #263238; color: #cfd8dc; border: none; border-radius: 4px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+    #log { overflow-y: auto; background: rgba(0,0,0,.72); color: #b0bec5; font-family: ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.45; padding: 6px 8px; white-space: pre-wrap; word-break: break-word; }
+    #log .e { color: #ff6e6e; } #log .w { color: #ffd24a; } #log .ok { color: #69f0ae; } #log .t { color: #4fc3f7; }
+    #logwrap.collapsed #log { display: none; }
+  </style>
+</head>
+<body>
+  <div id="stage"><video id="video" playsinline autoplay></video></div>
+  <div id="overlay"><div class="spinner"></div><h1>Connecting to Dofus…</h1><p id="status">starting</p></div>
+  <div id="hint">Click the image to capture mouse &amp; keyboard · double-click for fullscreen</div>
+
+  <button id="paste" title="Paste clipboard into the focused field" style="position:fixed;top:10px;right:54px;z-index:10;width:38px;height:38px;border:none;border-radius:8px;background:rgba(0,0,0,.5);color:#cfd8dc;font-size:18px;cursor:pointer;">📋</button>
+  <button id="gear" title="Quality settings">⚙</button>
+  <div id="panel">
+    <h2>Quality</h2>
+    <label>Bitrate <span class="val" id="brVal">20 Mbps</span></label>
+    <div class="row"><input type="range" id="br" min="2" max="50" step="1" value="20"></div>
+    <label for="res">Resolution</label>
+    <select id="res">
+      <option value="2560x1440">2560×1440</option>
+      <option value="1920x1080">1920×1080</option>
+      <option value="1600x900">1600×900</option>
+      <option value="1280x720">1280×720</option>
+      <option value="960x540">960×540</option>
+    </select>
+    <label for="fps">Frame rate</label>
+    <select id="fps"><option value="60">60</option><option value="50">50</option><option value="30">30</option></select>
+    <button id="apply">Apply</button>
+    <div class="note">Applying re-negotiates the stream (~1–2&nbsp;s).</div>
+  </div>
+
+  <div id="logwrap">
+    <div id="logbar">
+      <strong style="color:#cfd8dc">WebRTC log</strong>
+      <button id="logToggle">hide</button>
+      <button id="logClear">clear</button>
+      <button id="logCopy">copy</button>
+      <span id="logState"></span>
+    </div>
+    <div id="log"></div>
+  </div>
+
+  <script src="/gstwebrtc-api/gstwebrtc-api.min.js"></script>
+  <script>
+    "use strict";
+    const video = document.getElementById("video");
+    const overlay = document.getElementById("overlay");
+    const statusEl = document.getElementById("status");
+    const logEl = document.getElementById("log");
+    const logState = document.getElementById("logState");
+    const PRODUCER_NAME = "dofus";
+
+    // ── logging (console + on-screen) ──────────────────────────────────
+    function log(msg, cls) {
+      const t = new Date().toISOString().substr(11, 12);
+      const line = `[${t}] ${msg}`;
+      (cls === "e" ? console.error : cls === "w" ? console.warn : console.log)("[dofus] " + line);
+      const div = document.createElement("div");
+      if (cls) div.className = cls;
+      div.textContent = line;
+      logEl.appendChild(div);
+      while (logEl.childNodes.length > 300) logEl.removeChild(logEl.firstChild);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    function setStatus(s) { statusEl.textContent = s; logState.textContent = "· " + s; }
+    document.getElementById("logToggle").onclick = (e) => {
+      const w = document.getElementById("logwrap"); w.classList.toggle("collapsed");
+      e.target.textContent = w.classList.contains("collapsed") ? "show" : "hide";
+    };
+    document.getElementById("logClear").onclick = () => { logEl.innerHTML = ""; };
+    document.getElementById("logCopy").onclick = () => navigator.clipboard.writeText(logEl.textContent).then(() => log("log copied to clipboard", "ok"));
+
+    window.addEventListener("error", (e) => log("window error: " + e.message, "e"));
+    window.addEventListener("unhandledrejection", (e) => log("promise rejection: " + (e.reason && e.reason.message || e.reason), "e"));
+
+    const STATE = ["idle", "connecting", "streaming", "closed"];
+    const proto = window.location.protocol.startsWith("https") ? "wss" : "ws";
+    const signalPort = window.SIGNAL_PORT || 8443;
+    const signalUrl = `${proto}://${window.location.hostname}:${signalPort}`;
+    log("client loaded · page=" + window.location.href, "t");
+    log("signalling = " + signalUrl, "t");
+    if (typeof GstWebRTCAPI === "undefined") { log("FATAL: gstwebrtc-api.min.js did not load", "e"); setStatus("client script failed to load"); }
+
+    const api = new GstWebRTCAPI({ meta: { name: `dofus-web-${Date.now()}` }, signalingServerUrl: signalUrl });
+
+    let session = null, currentId = null, watchdog = null, signalOk = false;
+    const failed = new Set();
+    const clearDog = () => { if (watchdog) { clearTimeout(watchdog); watchdog = null; } };
+
+    function listProducers() {
+      const ps = api.getAvailableProducers();
+      return ps.map((p) => `${(p.meta && p.meta.name) || "?"}#${p.id.substr(0, 8)}${failed.has(p.id) ? "(failed)" : ""}`).join(", ") || "(none)";
+    }
+
+    function teardown() {
+      clearDog();
+      if (session) { try { session.close(); } catch (e) {} session = null; }
+      currentId = null;
+    }
+
+    function pickProducer() {
+      let ps = api.getAvailableProducers().filter((p) => p.meta && p.meta.name === PRODUCER_NAME);
+      if (ps.length === 0) ps = api.getAvailableProducers();
+      const fresh = ps.filter((p) => !failed.has(p.id));
+      if (fresh.length) return fresh[fresh.length - 1];
+      if (ps.length) { log("all producers previously failed — clearing blacklist, retrying", "w"); failed.clear(); return ps[ps.length - 1]; }
+      return null;
+    }
+
+    // Start playback, handling the browser autoplay policy: a video WITH AUDIO
+    // won't auto-play until the user interacts with the page. If play() is
+    // blocked we show a "click to start" overlay and start on the first click
+    // (so audio is kept — we don't silently mute).
+    let awaitingGesture = false;
+    function startPlayback() {
+      video.play().then(() => {
+        awaitingGesture = false;
+        log("video playing", "ok");
+        overlay.classList.add("hidden");
+      }).catch((err) => {
+        log("autoplay blocked (" + err.name + ") — click anywhere to start", "w");
+        awaitingGesture = true;
+        overlay.classList.remove("hidden");
+        overlay.querySelector(".spinner").style.display = "none";
+        overlay.querySelector("h1").textContent = "▶ Click to start";
+        setStatus("connected — click anywhere to start (sound on)");
+      });
+    }
+    // Any click/keypress while waiting satisfies the autoplay gesture requirement.
+    function gestureRetry() { if (awaitingGesture && video.srcObject) startPlayback(); }
+    document.addEventListener("click", gestureRetry, true);
+    document.addEventListener("keydown", gestureRetry, true);
+
+    function instrumentPC(pc, tag) {
+      if (!pc) return;
+      log(tag + " RTCPeerConnection created", "t");
+      pc.addEventListener("iceconnectionstatechange", () => log(tag + " iceConnectionState = " + pc.iceConnectionState, pc.iceConnectionState === "failed" ? "e" : pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed" ? "ok" : ""));
+      pc.addEventListener("connectionstatechange", () => log(tag + " connectionState = " + pc.connectionState, pc.connectionState === "failed" ? "e" : pc.connectionState === "connected" ? "ok" : ""));
+      pc.addEventListener("icegatheringstatechange", () => log(tag + " iceGatheringState = " + pc.iceGatheringState));
+      pc.addEventListener("icecandidateerror", (e) => log(tag + " ICE candidate error: " + e.errorCode + " " + (e.url || "") + " " + (e.errorText || ""), "w"));
+      pc.addEventListener("icecandidate", (e) => { if (e.candidate) log(tag + " local cand: " + e.candidate.candidate); else log(tag + " local candidate gathering complete"); });
+      pc.addEventListener("track", (e) => log(tag + " track: " + e.track.kind, "ok"));
+    }
+
+    function connect() {
+      const producer = pickProducer();
+      log("available producers: " + listProducers());
+      if (!producer) { setStatus("waiting for the stream…"); log("no producer yet — waiting for producerAdded", "w"); return; }
+      if (session && currentId === producer.id && video.srcObject) { log("already streaming " + currentId.substr(0, 8)); return; }
+      teardown();
+
+      currentId = producer.id;
+      awaitingGesture = false;
+      overlay.classList.remove("hidden");
+      overlay.querySelector(".spinner").style.display = "";
+      overlay.querySelector("h1").textContent = "Connecting to Dofus…";
+      setStatus("negotiating WebRTC…");
+      log("connecting to producer " + producer.id.substr(0, 8) + " (name=" + ((producer.meta && producer.meta.name) || "?") + ")", "t");
+
+      const s = api.createConsumerSession(producer.id);
+      if (!s) { log("createConsumerSession returned null (not connected to signalling?)", "e"); currentId = null; return; }
+      session = s;
+
+      s.addEventListener("stateChanged", () => { if (session === s) log("session state -> " + STATE[s.state] + " (" + s.state + ")", s.state === 2 ? "ok" : ""); });
+      s.addEventListener("rtcPeerConnectionChanged", () => { if (session === s) instrumentPC(s.rtcPeerConnection, "PC"); });
+      s.addEventListener("error", (e) => log("session error: " + e.message + (e.error ? " | " + e.error : ""), "e"));
+
+      s.addEventListener("closed", () => {
+        if (session !== s) return;
+        log("session closed", "w");
+        video.pause(); video.srcObject = null; session = null; currentId = null; clearDog();
+        overlay.classList.remove("hidden"); setStatus("reconnecting…");
+        setTimeout(connect, 600);
+      });
+
+      s.addEventListener("streamsChanged", () => {
+        if (session !== s) return;
+        const streams = s.streams;
+        log("streamsChanged: " + streams.length + " stream(s)", "ok");
+        if (streams.length > 0) {
+          clearDog();                 // connected — stop the watchdog regardless of autoplay
+          video.srcObject = streams[0];
+          startPlayback();
+        }
+      });
+
+      s.addEventListener("remoteControllerChanged", () => {
+        if (session === s && s.remoteController) { s.remoteController.attachVideoElement(video); log("remote input control attached", "ok"); }
+      });
+
+      log("calling session.connect() -> sends startSession", "t");
+      s.connect();
+
+      clearDog();
+      watchdog = setTimeout(() => {
+        if (session === s && !video.srcObject) {
+          log("WATCHDOG: no media after 10s (state=" + STATE[s.state] + (s.rtcPeerConnection ? ", ice=" + s.rtcPeerConnection.iceConnectionState : ", no PC") + ") — blacklisting " + currentId.substr(0, 8) + " and retrying", "w");
+          failed.add(currentId);
+          teardown(); setStatus("retrying…"); setTimeout(connect, 400);
+        }
+      }, 10000);
+    }
+
+    api.registerConnectionListener({
+      connected: (clientId) => { signalOk = true; log("signalling CONNECTED, clientId=" + clientId, "ok"); log("producers at connect: " + listProducers()); connect(); },
+      disconnected: () => { signalOk = false; log("signalling DISCONNECTED", "e"); setStatus("signalling lost — reconnecting…"); },
+    });
+    api.registerPeerListener({
+      producerAdded: (p) => { log("producerAdded: " + ((p.meta && p.meta.name) || "?") + "#" + p.id.substr(0, 8), "t"); connect(); },
+      producerRemoved: (p) => { log("producerRemoved: " + p.id.substr(0, 8), "w"); if (currentId === p.id) { teardown(); setTimeout(connect, 400); } },
+    });
+    log("waiting for signalling connection…");
+    // Safety net in case 'connected' fired before our listener registered.
+    setTimeout(() => { if (!session && !video.srcObject) { log("kickstart connect() (post-load)", "t"); connect(); } }, 1500);
+
+    // ── quality panel ──────────────────────────────────────────────────
+    const gear = document.getElementById("gear"), panel = document.getElementById("panel");
+    const brEl = document.getElementById("br"), brVal = document.getElementById("brVal");
+    const resEl = document.getElementById("res"), fpsEl = document.getElementById("fps"), applyEl = document.getElementById("apply");
+    const setOpt = (sel, v) => { if ([...sel.options].some((o) => o.value === v)) sel.value = v; };
+    brEl.addEventListener("input", () => { brVal.textContent = `${brEl.value} Mbps`; });
+    gear.addEventListener("click", () => panel.classList.toggle("open"));
+    fetch("/api/quality").then((r) => r.json()).then((q) => {
+      if (q.bitrate) { brEl.value = Math.round(q.bitrate / 1000); brVal.textContent = `${brEl.value} Mbps`; }
+      if (q.resolution) setOpt(resEl, q.resolution);
+      if (q.fps) setOpt(fpsEl, String(q.fps));
+      log("quality: " + q.resolution + " @" + q.fps + "fps " + Math.round(q.bitrate / 1000) + "Mbps");
+    }).catch(() => {});
+    applyEl.addEventListener("click", () => {
+      applyEl.disabled = true; applyEl.textContent = "Applying…"; setStatus("applying settings…"); overlay.classList.remove("hidden");
+      log("applying quality: " + resEl.value + " @" + fpsEl.value + "fps " + brEl.value + "Mbps (streamer will restart)", "t");
+      fetch("/api/quality", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bitrate: Number(brEl.value) * 1000, resolution: resEl.value, fps: Number(fpsEl.value) }) })
+        .catch((e) => log("apply failed: " + e, "e"))
+        .finally(() => { setTimeout(() => { applyEl.disabled = false; applyEl.textContent = "Apply"; }, 1500); panel.classList.remove("open"); });
+    });
+
+    video.addEventListener("dblclick", () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); });
+
+    // ── clipboard paste (host -> remote) ───────────────────────────────
+    // webrtcsink has no clipboard sync, so we read the host clipboard and have the
+    // server type it into the focused X window via xdotool. Click the target field
+    // in the game/launcher first, then click 📋 (or Ctrl+Shift+V).
+    async function pasteToRemote() {
+      let text = "";
+      try { text = await navigator.clipboard.readText(); }
+      catch (e) { log("clipboard read blocked: " + e.message + " (click the page first / allow clipboard)", "e"); return; }
+      if (!text) { log("clipboard empty", "w"); return; }
+      try {
+        const r = await fetch("/api/paste", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok) log("pasted " + (j.typed || text.length) + " chars into the focused field", "ok");
+        else log("paste failed: " + (j.error || r.status) + (j.detail ? " — " + j.detail : ""), "e");
+      } catch (e) { log("paste request failed: " + e, "e"); }
+    }
+    document.getElementById("paste").addEventListener("click", pasteToRemote);
+    // Ctrl+Shift+V triggers paste without colliding with the game's own Ctrl+V.
+    document.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.shiftKey && (e.key === "V" || e.key === "v")) { e.preventDefault(); e.stopPropagation(); pasteToRemote(); }
+    }, true);
+  </script>
+</body>
+</html>

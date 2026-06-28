@@ -85,6 +85,7 @@ set_autostart() {  # $1=program, $2=true|false
 case "${VNC_BACKEND}" in
     native|xorg) VNC_BACKEND="x11vnc" ;;
     moonlight)   VNC_BACKEND="sunshine" ;;
+    selkies)     VNC_BACKEND="webrtc" ;;
 esac
 
 REGISTRY_DIR="/opt/backends/registry"
@@ -99,7 +100,7 @@ fi
 echo "[entrypoint] Backend: ${VNC_BACKEND} — ${DESC:-}"
 
 # Every backend-togglable program. Disable all, then enable this backend's set.
-TOGGLABLE="xorg openbox x11vnc tigervnc kasmvnc vnc-gateway audio-ws audio-http sunshine"
+TOGGLABLE="xorg openbox x11vnc tigervnc kasmvnc vnc-gateway audio-ws audio-http sunshine selkies"
 for _p in $TOGGLABLE; do set_autostart "$_p" false; done
 for _p in ${PROGRAMS:-}; do set_autostart "$_p" true; done
 
