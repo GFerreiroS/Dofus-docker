@@ -214,6 +214,15 @@
         let ws = null;
         let audioCtx = null;
         let audioWorkletNode = null;
+        // Fallback playback for NON-secure contexts (plain http:// to a LAN IP):
+        // AudioWorklet is only available in a secure context (https or localhost),
+        // so over http://<lan-ip> we fall back to a ScriptProcessorNode pulling
+        // from a JS ring buffer. Slightly higher latency than the worklet, but
+        // far better than the MP3 stream and it actually works over the LAN.
+        let scriptNode = null;
+        const S_RING = 1 << 18;            // 262144 interleaved stereo floats (~1.5 s)
+        const S_PREBUF = (44100 * 2 * 0.15) | 0;  // ~150 ms pre-buffer before start
+        let sRing = null, sRead = 0, sWrite = 0, sAvail = 0, sStarted = false, sVolume = 1.0;
 
         // ── Debug overlay ────────────────────────────────────────────
         const debugOverlay = document.getElementById('debug-overlay');
@@ -534,6 +543,12 @@
                 audioWorkletNode.disconnect();
                 audioWorkletNode = null;
             }
+            if (scriptNode) {
+                scriptNode.onaudioprocess = null;
+                scriptNode.disconnect();
+                scriptNode = null;
+                sRing = null; sAvail = 0; sStarted = false;
+            }
             if (audioCtx) { audioCtx.suspend(); }
             audioToggle.classList.remove('active');
             audioToggle.textContent = 'Activar audio nativo';
@@ -542,7 +557,15 @@
         }
 
         async function initAudioWorklet() {
-            if (audioWorkletNode) return;
+            if (audioWorkletNode || scriptNode) return;
+            // AudioWorklet needs a secure context (https or localhost). Over plain
+            // http:// to a LAN IP it's undefined — use the ScriptProcessorNode
+            // fallback instead of throwing (which made the button look broken).
+            if (!audioCtx.audioWorklet) {
+                console.warn('AudioWorklet unavailable (non-secure context) — using ScriptProcessorNode fallback');
+                initScriptProcessorPlayer();
+                return;
+            }
             const workletCode = `
                 class PcmPlayer extends AudioWorkletProcessor {
                     constructor() {
@@ -641,13 +664,56 @@
             URL.revokeObjectURL(workletUrl);
         }
 
+        // ScriptProcessorNode playback (non-secure-context fallback). Pulls
+        // interleaved-stereo Float32 from sRing; pre-buffers ~150 ms then plays,
+        // emitting silence (not crackle) on underrun and re-buffering.
+        function initScriptProcessorPlayer() {
+            sRing = new Float32Array(S_RING);
+            sRead = 0; sWrite = 0; sAvail = 0; sStarted = false;
+            scriptNode = audioCtx.createScriptProcessor(2048, 0, 2);
+            scriptNode.onaudioprocess = (e) => {
+                const outL = e.outputBuffer.getChannelData(0);
+                const outR = e.outputBuffer.getChannelData(1);
+                const n = outL.length;
+                let i = 0;
+                if (!sStarted) {
+                    if (sAvail < S_PREBUF) { for (; i < n; i++) { outL[i] = 0; outR[i] = 0; } return; }
+                    sStarted = true;
+                }
+                for (; i < n; i++) {
+                    if (sAvail >= 2) {
+                        outL[i] = sRing[sRead] * sVolume;
+                        outR[i] = sRing[(sRead + 1) % S_RING] * sVolume;
+                        sRead = (sRead + 2) % S_RING;
+                        sAvail -= 2;
+                    } else {
+                        // Underrun: silence the rest, re-buffer before resuming.
+                        sStarted = false;
+                        dbg.underruns++;
+                        for (; i < n; i++) { outL[i] = 0; outR[i] = 0; }
+                        break;
+                    }
+                }
+            };
+            scriptNode.connect(audioCtx.destination);
+        }
+
         function playPcmChunk(pcm) {
-            if (!audioWorkletNode) return;
             const floatPcm = new Float32Array(pcm.length);
             for (let i = 0; i < pcm.length; i++) {
                 floatPcm[i] = pcm[i] / 32768.0;
             }
-            audioWorkletNode.port.postMessage({ type: 'pcm', data: floatPcm.buffer }, [floatPcm.buffer]);
+            if (audioWorkletNode) {
+                audioWorkletNode.port.postMessage({ type: 'pcm', data: floatPcm.buffer }, [floatPcm.buffer]);
+            } else if (scriptNode) {
+                // Write into the ring; on overflow, advance read (drop oldest).
+                for (let i = 0; i < floatPcm.length; i++) {
+                    sRing[sWrite] = floatPcm[i];
+                    sWrite = (sWrite + 1) % S_RING;
+                    if (sAvail < S_RING) sAvail++;
+                    else sRead = (sRead + 1) % S_RING;
+                }
+            }
         }
 
         document.getElementById('audio-close').addEventListener('click', () => {
@@ -655,8 +721,10 @@
         });
 
         volumeSlider.addEventListener('input', () => {
+            const v = parseFloat(volumeSlider.value);
+            sVolume = v;
             if (audioWorkletNode) {
-                audioWorkletNode.port.postMessage({ type: 'volume', value: parseFloat(volumeSlider.value) });
+                audioWorkletNode.port.postMessage({ type: 'volume', value: v });
             }
         });
 

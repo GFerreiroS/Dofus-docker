@@ -12,7 +12,14 @@
 # setup.sh into docker-compose.override.yml (gitignored, auto-merged by compose).
 services:
   dofus:
-    build: .
+    build:
+      context: .
+      # x86_64 hosts use the default Dockerfile; aarch64 (Radxa O6/O6N) hosts get
+      # Dockerfile.arm64 (FEX-emu + Mali). setup.sh sets DOCKERFILE/PLATFORM in
+      # .env per `uname -m`. See docs/arm64.md.
+      dockerfile: ${DOCKERFILE:-Dockerfile}
+      platforms:
+        - ${PLATFORM:-linux/amd64}
     image: ${IMAGE_NAME:-dofus-docker}
     container_name: ${INSTANCE_NAME:-dofus}
     ports:
@@ -32,6 +39,9 @@ services:
       - LAUNCHER_DELAY=${LAUNCHER_DELAY:-5}
       - ENABLE_GPU=${ENABLE_GPU:-auto}
       - VGL_FPS=${VGL_FPS:-60}
+      # ARM64 only: x86_64 emulator for the launcher+game (fex|box64|none).
+      # Empty on x86_64 (VirtualGL path). See docs/arm64.md.
+      - EMULATOR=${EMULATOR:-}
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-all}
       - AUDIO_PORT=${AUDIO_PORT:-3000}

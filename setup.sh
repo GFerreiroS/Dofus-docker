@@ -148,6 +148,17 @@ video_gid="$(getent group video 2>/dev/null | cut -d: -f3)"
 render_gid="$(getent group render 2>/dev/null | cut -d: -f3)"
 input_gid="$(getent group input 2>/dev/null | cut -d: -f3)"
 
+# ── 3a. Architecture: x86_64 (VirtualGL) vs aarch64 (FEX-emu + Mali) ──
+# On ARM64 the launcher + Dofus are x86_64 binaries with no native ARM build, so
+# they're CPU-emulated (FEX-emu) and the GPU is reached via FEX thunks to the
+# native Mali driver — the image, platform, emulator and GPU device all differ.
+# See docs/arm64.md.
+arch="$(uname -m)"
+is_arm=0; case "$arch" in aarch64|arm64) is_arm=1 ;; esac
+has_mali=0; [ -e /dev/mali0 ] && has_mali=1
+info "Host arch: ${arch} $([ $is_arm = 1 ] && echo '→ ARM64: FEX-emu + Mali image (Dockerfile.arm64)' || echo '→ x86_64: default image')"
+[ "$is_arm" = 1 ] && info "Mali GPU (/dev/mali0): $([ $has_mali = 1 ] && echo yes || echo 'no — game will fall back to llvmpipe (software)')"
+
 # Is a graphical session active on the host? If so, Sunshine's uinput input
 # would be grabbed by the host desktop and hijack the real pointer — so we must
 # NOT pass /dev/uinput on a desktop host.
@@ -212,7 +223,20 @@ set_env AUDIO_PORT "$audio_port"
 set_env AUDIO_WS_PORT "$audio_ws_port"
 set_env SUNSHINE_PORT "$sunshine_port"
 set_env SIGNAL_PORT "$signal_port"
-bold "Wrote $ENV_FILE (VNC_BACKEND=$backend, INSTANCE_NAME=$instance_name, web port $vnc_port)"
+# Arch-specific build target + emulator. On x86_64 we clear EMULATOR (VirtualGL
+# path) and use the default Dockerfile/platform; on aarch64 we select the FEX
+# image. webrtc carries its own Dockerfile via the override (set below), so don't
+# override DOCKERFILE for it here.
+if [ "$is_arm" = 1 ]; then
+    set_env DOCKERFILE "Dockerfile.arm64"
+    set_env PLATFORM "linux/arm64"
+    set_env EMULATOR "fex"
+else
+    set_env DOCKERFILE "Dockerfile"
+    set_env PLATFORM "linux/amd64"
+    set_env EMULATOR ""
+fi
+bold "Wrote $ENV_FILE (VNC_BACKEND=$backend, INSTANCE_NAME=$instance_name, web port $vnc_port, arch=$arch)"
 
 # ── 5. Generate docker-compose.override.yml ──────────────────────────
 kids=()
@@ -244,6 +268,11 @@ if [ "$backend" = sunshine ] && [ "$sunshine_uinput" = 0 ]; then
 fi
 dev_lines=()
 [ "$has_dri" = 1 ] && dev_lines+=("      - /dev/dri:/dev/dri")
+# ARM64 (Radxa O6/O6N): the Mali GPU is reached through /dev/mali0 (a char
+# device, NOT a /dev/dri render node — those are display controllers). Pass it so
+# the emulated game's GL/Vulkan thunks reach the native driver. video/render
+# group membership is added below (same as x86).
+[ "$is_arm" = 1 ] && [ "$has_mali" = 1 ] && dev_lines+=("      - /dev/mali0:/dev/mali0")
 # Only pass /dev/uinput when explicitly allowed (headless host, or the user
 # accepted the desktop-hijack risk). Video-only test mode omits it entirely.
 if [ "$backend" = sunshine ] && [ "$sunshine_uinput" = 1 ]; then

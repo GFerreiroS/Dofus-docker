@@ -14,6 +14,9 @@ RFB_PORT="${RFB_PORT:-$((5900 + DISPLAY_NUM))}"
 VNC_BACKEND="${VNC_BACKEND:-tigervnc}"
 ENABLE_GPU="${ENABLE_GPU:-auto}"
 VGL_FPS="${VGL_FPS:-60}"
+# x86_64 emulator for the launcher+game on ARM64 hosts (fex|box64|none). Empty on
+# x86_64 (VirtualGL path). Default resolved to fex on aarch64 in ankama-launcher.sh.
+EMULATOR="${EMULATOR:-}"
 USER_ID="${USER_ID:-1000}"
 GROUP_ID="${GROUP_ID:-1000}"
 MONITOR_PORT="${MONITOR_PORT:-5000}"
@@ -28,7 +31,7 @@ ZAAP_ISOLATE="${ZAAP_ISOLATE:-0}"
 export DISPLAY_NUM RESOLUTION VNC_PORT VNC_PASSWORD AUDIO_PORT AUDIO_WS_PORT ENABLE_GPU
 export AUDIO_SAMPLE_RATE AUDIO_BITRATE
 export KASM_INTERNAL_PORT RFB_PORT VNC_BACKEND
-export USER_ID GROUP_ID VGL_FPS MONITOR_PORT SUNSHINE_PORT ZAAP_ISOLATE
+export USER_ID GROUP_ID VGL_FPS MONITOR_PORT SUNSHINE_PORT ZAAP_ISOLATE EMULATOR
 export NVIDIA_VISIBLE_DEVICES NVIDIA_DRIVER_CAPABILITIES
 export XDG_RUNTIME_DIR="/run/user/${USER_ID}"
 export PULSE_RUNTIME_PATH="/run/user/${USER_ID}"
@@ -62,9 +65,21 @@ chown -R dofus:dofus /home/dofus
 rm -f /home/dofus/.config/chromium/Singleton* 2>/dev/null || true
 
 # ── Runtime password override ────────────────────────────────────────
+# Use the SELECTED backend's own setpasswd.sh when it ships one (TigerVNC's is
+# openssl-based; KasmVNC's needs the `vncpasswd` binary). Fall back to KasmVNC's
+# only if present (it isn't on the arm64 image — no KasmVNC arm64 .deb), and never
+# let a missing/failed password tool crash boot. Aliases resolve below; this only
+# needs the raw VNC_BACKEND dir name, which matches for the password-bearing
+# browser backends (tigervnc/kasmvnc/x11vnc).
 if [ -n "${VNC_PASSWORD}" ]; then
-    echo "[entrypoint] Setting VNC password from VNC_PASSWORD env var"
-    su - dofus -c "/opt/backends/kasmvnc/setpasswd.sh '${VNC_PASSWORD}'"
+    setpw="/opt/backends/${VNC_BACKEND}/setpasswd.sh"
+    [ -x "$setpw" ] || setpw="/opt/backends/kasmvnc/setpasswd.sh"
+    if [ -x "$setpw" ]; then
+        echo "[entrypoint] Setting VNC password via ${setpw}"
+        su - dofus -c "$setpw '${VNC_PASSWORD}'" || echo "[entrypoint] WARN: setpasswd failed (non-fatal)"
+    else
+        echo "[entrypoint] No setpasswd.sh for backend '${VNC_BACKEND}' — skipping password set"
+    fi
 fi
 
 # ── Enable backend services from the backend manifest ────────────────

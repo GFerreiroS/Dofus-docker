@@ -56,13 +56,22 @@ x-scheme-handler/unknown=chromium.desktop
 EOF
 fi
 
-# ── GPU acceleration via VirtualGL ───────────────────────────────────
-# Dofus (Unity) renders with OpenGL on Linux, so VirtualGL is the right tool:
-# it interposes the game's GL calls and renders them on the GPU via the EGL
-# device (/dev/dri/renderD128), independent of the (software) Xvnc display.
-# The launcher (Electron) runs with --disable-gpu, so VGL is a no-op for it;
-# the Dofus.x64 child process inherits VGL's interposer and gets the GPU.
+# ── GPU acceleration (x86_64) / x86_64 emulation (ARM64) ─────────────
+# x86_64 host: Dofus (Unity) renders with OpenGL on Linux, so VirtualGL is the
+# right tool: it interposes the game's GL calls and renders them on the GPU via
+# the EGL device (/dev/dri/renderD128), independent of the (software) Xvnc
+# display. The launcher (Electron) runs with --disable-gpu, so VGL is a no-op
+# for it; the Dofus.x64 child process inherits VGL's interposer and gets the GPU.
+#
+# aarch64 host (e.g. Radxa Orion O6/O6N): the launcher + game are x86_64 binaries
+# with no native ARM build, so they are CPU-emulated. EMULATOR selects the
+# emulator (fex|box64, default fex on ARM); GPU access comes from the emulator
+# forwarding GL/Vulkan to the native ARM Mali driver (FEX thunks / box64 wrapped
+# libGL) — VirtualGL is not used on ARM. The GPU→display bridging is handled by
+# the chosen backend, not here. See docs/arm64.md.
 ENABLE_GPU="${ENABLE_GPU:-auto}"
+ARCH="$(uname -m)"
+EMULATOR="${EMULATOR:-}"
 
 # Runtime game FPS cap override, set from the web UI via the gateway. Takes
 # precedence over the VGL_FPS env so the user's choice survives restarts.
@@ -74,25 +83,68 @@ if [ -f "$FPS_FILE" ]; then
     fi
 fi
 
-VGL_PREFIX=()
-if [ "${ENABLE_GPU}" != "false" ] && [ "${ENABLE_GPU}" != "none" ] \
-        && [ -c /dev/dri/renderD128 ] && command -v vglrun >/dev/null 2>&1; then
-    # Cap VirtualGL's frame delivery to a steady 60 fps. Without this, frame
-    # spoiling delivers the GPU's uncapped output, which makes the rate jump
-    # around; capping it smooths the displayed framerate and cuts readback load.
-    export VGL_FPS="${VGL_FPS:-60}"
-    echo "[launcher] GPU detected — launching under VirtualGL (vglrun -d egl0, VGL_FPS=${VGL_FPS})"
-    VGL_PREFIX=(vglrun -d egl0)
-else
-    echo "[launcher] No usable GPU (ENABLE_GPU=${ENABLE_GPU}) — software rendering (llvmpipe)"
-fi
+# EMU_PREFIX is prepended to the launcher command: VirtualGL on x86_64, the
+# x86_64 emulator on ARM64.
+EMU_PREFIX=()
+case "$ARCH" in
+    aarch64|arm64)
+        EMULATOR="${EMULATOR:-fex}"
+        case "$EMULATOR" in
+            fex)
+                if command -v FEXInterpreter >/dev/null 2>&1; then
+                    # Pin the FEX runtime: the per-user config path is flaky, so
+                    # point at the rootfs + thunk libs baked into the image
+                    # (Dockerfile.arm64 sets these too, but the launcher's env is
+                    # the durable place). The thunks forward the game's GL/Vulkan
+                    # to the native Mali driver; AppConfig/<exe>.json enables them
+                    # per-binary (zaap, Dofus.x64).
+                    export FEX_ROOTFS="${FEX_ROOTFS:-/opt/fex-rootfs}"
+                    export FEX_THUNKHOSTLIBS="${FEX_THUNKHOSTLIBS:-/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks}"
+                    export FEX_THUNKGUESTLIBS="${FEX_THUNKGUESTLIBS:-/usr/share/fex-emu/GuestThunks}"
+                    echo "[launcher] ARM64 — emulating x86_64 via FEX-emu (FEXInterpreter, rootfs=${FEX_ROOTFS})"
+                    EMU_PREFIX=(FEXInterpreter)
+                else
+                    echo "[launcher] WARN: EMULATOR=fex but FEXInterpreter not found in PATH — launch will fail"
+                fi
+                ;;
+            box64)
+                if command -v box64 >/dev/null 2>&1; then
+                    echo "[launcher] ARM64 — emulating x86_64 via box64"
+                    EMU_PREFIX=(box64)
+                else
+                    echo "[launcher] WARN: EMULATOR=box64 but box64 not found in PATH — launch will fail"
+                fi
+                ;;
+            none)
+                echo "[launcher] ARM64 — EMULATOR=none; x86_64 binaries cannot run without an emulator"
+                ;;
+            *)
+                echo "[launcher] WARN: unknown EMULATOR='${EMULATOR}' on ARM64 — expected fex|box64|none"
+                ;;
+        esac
+        ;;
+    *)
+        if [ "${ENABLE_GPU}" != "false" ] && [ "${ENABLE_GPU}" != "none" ] \
+                && [ -c /dev/dri/renderD128 ] && command -v vglrun >/dev/null 2>&1; then
+            # Cap VirtualGL's frame delivery to a steady 60 fps. Without this,
+            # frame spoiling delivers the GPU's uncapped output, which makes the
+            # rate jump around; capping it smooths the displayed framerate and
+            # cuts readback load.
+            export VGL_FPS="${VGL_FPS:-60}"
+            echo "[launcher] GPU detected — launching under VirtualGL (vglrun -d egl0, VGL_FPS=${VGL_FPS})"
+            EMU_PREFIX=(vglrun -d egl0)
+        else
+            echo "[launcher] No usable GPU (ENABLE_GPU=${ENABLE_GPU}) — software rendering (llvmpipe)"
+        fi
+        ;;
+esac
 
 # Launch Ankama Launcher.
 # NOTE: do NOT use --single-process. Chromium's single-process mode is
 # unmaintained and crashes the launcher right after the main window opens
 # ("Exited too quickly" -> supervisor FATAL). Normal multi-process Electron
 # keeps the main process in the foreground, which supervisor tracks correctly.
-LAUNCH=( "${VGL_PREFIX[@]}" /opt/ankama-launcher-extracted/zaap \
+LAUNCH=( "${EMU_PREFIX[@]}" /opt/ankama-launcher-extracted/zaap \
     --no-sandbox \
     --disable-setuid-sandbox \
     --disable-dev-shm-usage \

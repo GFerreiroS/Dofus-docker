@@ -1,0 +1,277 @@
+# ARM64 image — Radxa Orion O6/O6N (CIX P1, Mali-G720). SEPARATE from the x86_64
+# debian:12 Dockerfile (that one ships amd64-only VirtualGL/KasmVNC/Sunshine
+# .debs which don't exist for arm64).
+#
+# What's different from the x86 image:
+#   - The launcher + Dofus are x86_64 binaries with no native ARM build, so they
+#     run under FEX-emu (CPU emulation). The GPU is reached by FEX *thunks* that
+#     forward the guest's libGL/libvulkan to the host's NATIVE ARM Mali driver —
+#     NOT VirtualGL (which is x86 and pointless here).
+#   - GPU userspace = CIX's proprietary Mali (libmali Vulkan 1.4 + Zink for GL),
+#     installed from the board's apt repos. GPU device = /dev/mali0 (passed by
+#     setup.sh), NOT a /dev/dri render node.
+#
+# Base: debian:12 (bookworm) — matches BOTH the CIX Mali userspace .debs (built
+# for bookworm) and the proven Phase-0 FEX-from-source recipe (docs/arm64.md).
+# The arch is resolved by buildx --platform linux/arm64; everything in core/ is
+# pure Python/shell and runs natively on aarch64.
+FROM debian:12-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── System packages (same streaming/Electron stack as the x86 image) ──
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb \
+    x11-utils \
+    x11-xserver-utils \
+    openbox \
+    dbus-x11 \
+    dbus \
+    pulseaudio \
+    pulseaudio-utils \
+    libpulse0 \
+    ffmpeg \
+    xdg-utils \
+    wget \
+    ca-certificates \
+    curl \
+    gnupg \
+    supervisor \
+    procps \
+    net-tools \
+    xterm \
+    expect \
+    tigervnc-common \
+    tigervnc-standalone-server \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Low-latency PulseAudio daemon config (system default) ────────────
+RUN mkdir -p /etc/pulse && \
+    printf 'daemonize = no\nfail = yes\nallow-module-loading = yes\nallow-exit = yes\nuse-pid-file = yes\nsystem-instance = no\nlocal-server-type = user\nenable-shm = yes\nenable-memfd = yes\nshm-size-bytes = 0\nlock-memory = no\ncpu-limit = no\nhigh-priority = yes\nnice-level = -5\nexit-idle-time = -1\nscache-idle-time = 20\ndl-search-path = /usr/lib/pulse-16.1+dfsg1/modules\nload-default-script-file = yes\ndefault-script-file = /etc/pulse/default.pa\nlog-target = auto\nlog-level = notice\nlog-meta = no\nlog-time = no\nlog-backtrace = 0\nresample-method = speex-float-0\navoid-resampling = true\nenable-remixing = yes\nremixing-use-all-sink-channels = yes\ndefault-fragments = 4\ndefault-fragment-size-msec = 25\ndefault-sample-rate = 44100\nalternate-sample-rate = 48000\n' > /etc/pulse/daemon.conf
+
+# ── Electron / GTK dependencies + navegador interno ──────────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgtk-3-0 \
+    libnotify4 \
+    libnss3 \
+    libxss1 \
+    libxtst6 \
+    libgbm1 \
+    libdrm2 \
+    libasound2 \
+    libglib2.0-0 \
+    libsecret-1-0 \
+    chromium \
+    chromium-sandbox \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV BROWSER=/usr/local/bin/chromium
+
+# Chromium wrapper (no-sandbox required in Docker; strips inherited LD_PRELOAD).
+RUN mkdir -p /usr/local/bin /usr/share/applications && \
+    printf '#!/bin/bash\nunset LD_PRELOAD VGL_DISPLAY VGL_READBACK VGL_FPS\nexec /usr/bin/chromium --no-sandbox --disable-setuid-sandbox "$@"\n' \
+    > /usr/local/bin/chromium && \
+    chmod +x /usr/local/bin/chromium && \
+    printf '[Desktop Entry]\nName=Chromium\nExec=/usr/local/bin/chromium %%u\nType=Application\nTerminal=false\nIcon=chromium\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n' \
+    > /usr/share/applications/chromium.desktop
+
+# ── Non-root user ─────────────────────────────────────────────────────
+ARG USER_ID=1000
+ARG GROUP_ID=1000
+RUN groupadd -g ${GROUP_ID} dofus 2>/dev/null || true \
+    && groupadd -f video 2>/dev/null || true \
+    && groupadd -f render 2>/dev/null || true \
+    && (id -u dofus 2>/dev/null || useradd -m -s /bin/bash -u ${USER_ID} -g ${GROUP_ID} dofus) \
+    && usermod -aG ssl-cert,video,render dofus 2>/dev/null || true
+
+# ── CIX Mali userspace (libmali Vulkan 1.4 + Zink for OpenGL) ────────
+# The board's GPU is the proprietary ARM Mali-G720; its USERSPACE is apt-
+# installable (no blob-hunting) from the public CIX archive (verified reachable,
+# no auth). The packages were confirmed on a live O6N:
+#   cix-gpu-umd  — libmali.so (→/opt/cixgpu-pro/...) + Vulkan ICD
+#                  /etc/vulkan/icd.d/mali.json + ld.so.conf.d/00-cixgpu-pro.conf
+#   cix-mesa     — Zink (GL-on-Vulkan) compat (→/opt/cixgpu-compat/..., 01-...conf)
+#   cix-libglvnd — GL dispatch;  cix-libdrm — libdrm for the Mali path
+# We install these EXPLICITLY rather than the task-cix-gpu metapackage, because
+# that pulls cix-gpu-driver (kernel-side) which has no place in a container — the
+# container carries userspace only and reaches the GPU via the passed /dev/mali0.
+# The two ld.so.conf.d entries (00-/01-, sorted before the default) make the Mali
+# libs win over Debian's mesa; apt's ldconfig trigger wires them up.
+ARG CIX_REPO="https://archive.cixtech.com/debian"
+ARG RADXA_REPO="https://radxa-repo.github.io"
+RUN set -eux; \
+    echo "deb [trusted=yes] ${CIX_REPO} bookworm main" > /etc/apt/sources.list.d/cix.list; \
+    echo "deb [trusted=yes] ${RADXA_REPO}/bookworm bookworm main" > /etc/apt/sources.list.d/radxa.list; \
+    echo "deb [trusted=yes] ${RADXA_REPO}/cd8180-bookworm cd8180-bookworm main" > /etc/apt/sources.list.d/radxa-cd8180.list; \
+    apt-get update; \
+    # vulkan-tools/mesa-utils give vulkaninfo/glxinfo for the GPU-plumbing proof.
+    # libdrm2 + libwayland-server0 are RUNTIME deps of libmali.so that the cix
+    # packages do NOT pull in — without them the Mali ICD fails to load and the
+    # loader falls back to "no drivers" (verified in-container on the O6N).
+    apt-get install -y --no-install-recommends vulkan-tools mesa-utils libvulkan1 \
+        libdrm2 libwayland-server0; \
+    apt-get install -y --no-install-recommends \
+        cix-gpu-umd cix-mesa cix-libglvnd cix-libdrm; \
+    ldconfig; \
+    rm -rf /var/lib/apt/lists/*
+
+# ── FEX-emu (built from source WITH thunks) ──────────────────────────
+# Debian 12 has no FEX package, so build it from source per the proven Phase-0
+# recipe (docs/arm64.md). -DBUILD_THUNKS=True builds the guest/host GL+Vulkan
+# thunk libraries that let the emulated x86_64 game reach the native Mali driver.
+# clang-14 (bookworm) works. This layer is large + slow; it's isolated so it
+# caches well across rebuilds.
+ARG FEX_REF=FEX-2605
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        git cmake ninja-build pkgconf clang llvm lld binfmt-support \
+        libssl-dev python3-setuptools nasm python3-clang squashfs-tools squashfuse \
+        g++-x86-64-linux-gnu libgcc-12-dev-amd64-cross libstdc++-12-dev-amd64-cross \
+        libgcc-12-dev-i386-cross libstdc++-12-dev-i386-cross \
+        llvm-dev libclang-cpp-dev libclang-14-dev libclang-dev \
+        libxcb-present-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-glx0-dev \
+        libxcb-shm0-dev libxshmfence-dev libvulkan-dev libx11-dev libxext-dev \
+        libxfixes-dev libxrender-dev libxcb1-dev libxrandr-dev libxi-dev \
+        libasound2-dev libwayland-dev libxkbcommon-dev libx11-xcb-dev libglvnd-dev; \
+    # mesa GL/EGL dev + libdrm-dev from bookworm-backports, pinned so they don't
+    # conflict with the backports libdrm runtime the board/CIX stack uses.
+    echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/backports.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends -t bookworm-backports \
+        mesa-common-dev libgl-dev libglx-dev libopengl-dev libegl-dev libgles-dev; \
+    git clone --recurse-submodules --shallow-submodules --depth 1 --branch "${FEX_REF}" \
+        https://github.com/FEX-Emu/FEX.git /tmp/FEX; \
+    mkdir -p /tmp/FEX/Build; cd /tmp/FEX/Build; \
+    CC=clang CXX=clang++ cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release \
+        -DUSE_LINKER=lld -DENABLE_LTO=True -DBUILD_TESTING=False -DENABLE_ASSERTIONS=False \
+        -DBUILD_THUNKS=True -DBUILD_FEXCONFIG=False \
+        -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm -G Ninja ..; \
+    ninja; ninja install; ninja binfmt_misc || true; \
+    cd /; rm -rf /tmp/FEX; \
+    rm -rf /var/lib/apt/lists/*
+# Installs FEXInterpreter/FEXBash/FEXServer/FEXRootFSFetcher, guest thunks in
+# /usr/share/fex-emu/GuestThunks, host thunks in
+# /usr/lib/aarch64-linux-gnu/fex-emu/HostThunks, overlay map
+# /usr/share/fex-emu/ThunksDB.json (GL, Vulkan, drm, asound, wayland).
+ENV FEX_THUNKHOSTLIBS=/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks \
+    FEX_THUNKGUESTLIBS=/usr/share/fex-emu/GuestThunks
+
+# ── FEX x86_64 RootFS (baked, pinned) ────────────────────────────────
+# Headless: force the TTY UI (zenity has no display), extract (-x, more reliable
+# in a container than the squashfuse mount), then move to a stable system path so
+# FEX_ROOTFS can be pinned regardless of $HOME (the per-user config path is flaky).
+ENV FEX_ROOTFS=/opt/fex-rootfs
+RUN set -eux; \
+    # HOME is not reliably set during `docker build` RUN; the fetcher writes the
+    # rootfs to ~/.fex-emu, so pin HOME or it lands somewhere we don't expect.
+    export HOME=/root; \
+    FEXRootFSFetcher -y -x --force-ui=tty \
+        --distro-name=ubuntu --distro-version=24.04 --distro-list-first; \
+    # Locate the extracted rootfs WHEREVER FEX put it — the data-dir/config path
+    # is flaky in a build (HOME isn't honored consistently), so don't hardcode it:
+    # find the Ubuntu_24_04 dir that actually contains a usr/ tree. The HARD GUARD
+    # below is critical — an empty `src` with `cp -a "$src/."` becomes `cp -a "/."`,
+    # copying the whole host root (incl. /proc) into the image. Never let src be empty.
+    src="$(find / -maxdepth 10 -type d -name 'Ubuntu_24_04' 2>/dev/null \
+        | while read -r d; do [ -d "$d/usr" ] && printf '%s\n' "$d" && break; done | head -1)"; \
+    test -n "$src" || { echo "FATAL: FEX rootfs not found"; \
+        echo '--- .fex-emu dirs ---'; find / -maxdepth 8 -type d -name '.fex-emu' 2>/dev/null; \
+        echo '--- Ubuntu_24_04 dirs ---'; find / -maxdepth 10 -type d -name 'Ubuntu_24_04' 2>/dev/null; \
+        exit 1; }; \
+    echo "FEX rootfs: $src"; \
+    mkdir -p "${FEX_ROOTFS}"; \
+    cp -a "${src}/." "${FEX_ROOTFS}/"; \
+    rm -f /root/.fex-emu/RootFS/*.sqsh; \
+    chown -R dofus:dofus "${FEX_ROOTFS}"
+
+# ── FEX per-app thunk config (enable GL+Vulkan for the game/launcher) ─
+# Thunks are opt-in per executable. Enable the Vulkan + GL host thunks for the
+# launcher (zaap) and the game (Dofus.x64) so their guest GL/Vulkan calls are
+# forwarded to the native Mali driver (Dofus is OpenGL → Zink → Mali Vulkan).
+RUN set -eux; \
+    install -d -o dofus -g dofus /home/dofus/.fex-emu/AppConfig; \
+    for exe in zaap Dofus.x64; do \
+        printf '{ "ThunksDB": { "Vulkan": 1, "GL": 1 } }\n' \
+            > "/home/dofus/.fex-emu/AppConfig/${exe}.json"; \
+    done; \
+    chown -R dofus:dofus /home/dofus/.fex-emu
+
+# ── noVNC client (used by the tigervnc backend) ─────────────────────
+ARG NOVNC_VERSION=1.5.0
+RUN mkdir -p /opt/core/web/novnc \
+    && wget -q "https://github.com/novnc/noVNC/archive/v${NOVNC_VERSION}.tar.gz" -O /tmp/novnc.tar.gz \
+    && tar -xzf /tmp/novnc.tar.gz -C /tmp \
+    && mv /tmp/noVNC-${NOVNC_VERSION}/* /opt/core/web/novnc/ \
+    && rm -rf /tmp/novnc.tar.gz /tmp/noVNC-${NOVNC_VERSION}
+
+# ── Directories ──────────────────────────────────────────────────────
+RUN mkdir -p /home/dofus/.vnc /opt/ankama-launcher /run/dbus \
+    && chown -R dofus:dofus /home/dofus
+
+# ── Ankama Launcher AppImage (extracted — it's x86_64, FEX runs it) ──
+ARG LAUNCHER_URL="https://launcher.cdn.ankama.com/installers/production/Ankama%20Launcher-Setup-x86_64.AppImage"
+RUN wget -q "${LAUNCHER_URL}" -O /opt/ankama-launcher.AppImage \
+    && chmod +x /opt/ankama-launcher.AppImage \
+    && cd /opt \
+    && ( ./ankama-launcher.AppImage --appimage-extract \
+         || FEXInterpreter ./ankama-launcher.AppImage --appimage-extract ) \
+    && mv squashfs-root ankama-launcher-extracted \
+    && rm -f ankama-launcher.AppImage \
+    && chown -R dofus:dofus /opt/ankama-launcher-extracted
+
+# ── Core + backend trees → /opt ──────────────────────────────────────
+COPY core /opt/core
+COPY backends /opt/backends
+COPY core/x11/xstartup /home/dofus/.vnc/xstartup
+COPY backends/kasmvnc/kasmvnc.yaml /home/dofus/.vnc/kasmvnc.yaml
+COPY core/launcher/ankama-launcher.sh /usr/local/bin/ankama-launcher
+COPY core/launcher/ankama-launcher.desktop /usr/share/applications/ankama-launcher.desktop
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh /home/dofus/.vnc/xstartup /usr/local/bin/ankama-launcher \
+    /opt/core/healthcheck.sh \
+    /opt/core/dbus/start-dbus.sh \
+    /opt/core/gpu/setup-gpu.sh \
+    /opt/core/x11/start-xorg.sh /opt/core/x11/start-openbox.sh \
+    /opt/core/audio/start-pulse.sh /opt/core/audio/websocket_audio.py \
+    /opt/core/audio/http_audio.py /opt/core/audio/pulse.py \
+    /opt/core/web/gateway.py \
+    /opt/backends/tigervnc/start.sh /opt/backends/tigervnc/setpasswd.sh \
+    /opt/backends/kasmvnc/start.sh /opt/backends/kasmvnc/setpasswd.sh \
+    /opt/backends/x11vnc/start.sh \
+    && chown -R dofus:dofus /opt/core /opt/backends /home/dofus/.vnc
+
+# ── Default VNC password (change at runtime with VNC_PASSWORD) ───────
+RUN su - dofus -c "/opt/backends/tigervnc/setpasswd.sh dofus123"
+
+# ── Monitoring tools ─────────────────────────────────────────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    python3-pip \
+    procps \
+    htop \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip3 install --break-system-packages --no-cache-dir psutil flask websockets aiohttp
+
+# ── Supervisor configuration ─────────────────────────────────────────
+# Only the in-image backends that exist on arm64: tigervnc + x11vnc (no KasmVNC/
+# Sunshine .deb for arm64). webrtc runs from its own image (GPU display path —
+# see docs/arm64.md Phase 3).
+COPY core/supervisor/supervisord.conf /etc/supervisor/supervisord.conf
+COPY core/supervisor/*.conf /etc/supervisor/conf.d/
+COPY backends/tigervnc/supervisor/tigervnc.conf \
+     backends/x11vnc/supervisor/x11vnc.conf \
+     /etc/supervisor/conf.d/
+RUN mkdir -p /var/log/supervisor /var/run
+
+# Default emulator on this image.
+ENV EMULATOR=fex
+
+# 8080 VNC web, 5000 monitor, 3000/3001 audio.
+EXPOSE 8080 5000 3000 3001
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD /opt/core/healthcheck.sh
+
+ENTRYPOINT ["/entrypoint.sh"]

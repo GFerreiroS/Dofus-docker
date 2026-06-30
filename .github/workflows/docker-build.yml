@@ -71,6 +71,29 @@ jobs:
         run: |
           docker rm -f dofus-smoke || true
 
+  # ARM64 (Radxa O6/O6N) leg — VALIDATE ONLY. A real build needs the board's CIX
+  # Mali apt repos + a multi-hour FEX-from-source compile under QEMU emulation,
+  # neither viable on a GitHub runner, and the play-test needs the actual Mali GPU.
+  # So CI just checks Dockerfile.arm64 parses and the arch-gated shell wiring is
+  # syntactically sound; the real arm64 build runs on the board (see docs/arm64.md).
+  arm64-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate Dockerfile.arm64 (syntax / best-practices, no build)
+        run: docker buildx build --check -f Dockerfile.arm64 .
+
+      - name: Syntax-check arch-gated shell scripts
+        run: |
+          bash -n setup.sh
+          bash -n entrypoint.sh
+          bash -n core/launcher/ankama-launcher.sh
+
   publish:
     needs: build-and-test
     runs-on: ubuntu-latest
