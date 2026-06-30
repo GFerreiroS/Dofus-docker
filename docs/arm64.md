@@ -1,366 +1,243 @@
-# ARM64 support — Radxa Orion O6/O6N (FEX-emu, GPU-accelerated)
+# ARM64 support — Radxa Orion O6/O6N (FEX-emu)
 
-**Status (2026-06-30): Phases 0/1/2/4 DONE — the ARM image builds, runs on the O6N,
-and the x86_64 launcher+game run under FEX (software-rendered, browser via tigervnc).
-Phase 3 (GPU game render) spiked: Mali is reachable in-container, but the GPU *display*
-is blocked on a GBM compositor that needs GStreamer 1.24 (not on Debian 12) — see
-below.** Decision: **Radxa Orion O6/O6N first; FEX-emu (primary), box64 fallback.**
+**Status (2026-07-01): WORKING on software rendering.** The x86_64 Ankama Launcher +
+Dofus run on the aarch64 CIX P1 (Mali-G720) board, emulated with **FEX-emu**, streamed
+to a browser via TigerVNC. **GPU acceleration is NOT available** — the proprietary Mali
+driver can't be used by a headless container compositor (full analysis below). Software
+rendering was optimized **~245×** and is now usable (Dofus is turn-based; combat is fine
+at 1080p, ~5–10 FPS).
 
-**Testable right now:** `http://<board>:8080` (user `dofus`) → the Ankama Launcher
-running under FEX. The game runs too, but **software-rendered** (llvmpipe) until Phase 3
-lands the GPU display.
-
-Implemented in the repo:
-- **`Dockerfile.arm64`** — debian:12 arm64 image: CIX Mali userspace + FEX-from-
-  source (thunks) + x86 rootfs + AppImage + the `core/` streaming stack + tigervnc.
-- **`core/launcher/ankama-launcher.sh`** — arch-gated `EMU_PREFIX` (FEX on aarch64,
-  VirtualGL on x86), pins the FEX rootfs/thunk env on the `fex` path.
-- **`setup.sh`** — `uname -m` branch: picks `Dockerfile.arm64` + `linux/arm64` +
-  `EMULATOR=fex`, passes `/dev/mali0` + `video`/`render` groups, skips x86 GPU detect.
-- **`docker-compose.yml`** — `DOCKERFILE`/`PLATFORM` build knobs + `EMULATOR` env.
-- **CI** — an `arm64-validate` leg (`docker buildx --check` + shell syntax; a full
-  emulated FEX build / play-test needs the board).
+**Run it:** `setup.sh` on an aarch64 host picks `Dockerfile.arm64`; or directly:
+```
+docker run -d --name dofus-arm64 --restart unless-stopped \
+  --device /dev/mali0 --device /dev/dri --group-add 44 --group-add 105 \
+  -p 8080:8080 -p 5000:5000 -p 3000:3000 --shm-size=2gb \
+  -v dofus_home:/home/dofus \
+  -e VNC_PASSWORD=dofus123 -e VNC_BACKEND=tigervnc -e EMULATOR=fex \
+  dofus-arm64
+```
+Then open `http://<board>:8080` (user `dofus`), log into Ankama, launch Dofus.
 
 ---
 
-## Why this is hard, and what is feasible
+## 1. What works, and the architecture
 
-Everything in the stack is **x86_64-only on Linux**: the Ankama Launcher (Electron
-AppImage) and Dofus Unity (`UnityPlayer.so` + `Dofus.x64`). Ankama ships no ARM Linux
-build. So on ARM64 the launcher + game must be **CPU-emulated**; the GPU is reached
-separately by forwarding GL/Vulkan to the **native ARM driver** (emulation covers CPU
-instructions, not the GPU).
+Everything in the stack is **x86_64-only on Linux** (the Electron launcher and
+`Dofus.x64`/Unity); Ankama ships no ARM Linux build. So on ARM the launcher + game are
+**CPU-emulated by FEX-emu**, and `core/` (X11/VNC/audio/web/monitor — pure Python/shell)
+runs natively on aarch64.
 
-Dofus on Linux creates an **OpenGL 4.6 Core** context (verified — see `CLAUDE.md`).
-That decides per-device GPU feasibility:
+- **`Dockerfile.arm64`** (debian:12 arm64): CIX Mali userspace + **FEX-2605 built from
+  source with thunks** + an Ubuntu-24.04 x86 rootfs (baked to `/opt/fex-rootfs`) +
+  per-app thunk `AppConfig` + the extracted Ankama AppImage + the `core/` stack +
+  TigerVNC. Debian chosen so the bookworm CIX Mali debs and Debian's real `chromium`
+  arm64 (for OAuth login — not Ubuntu's snap stub) both work.
+- **`core/launcher/ankama-launcher.sh`** — arch-gated: on aarch64 prepends
+  `FEXInterpreter` (`EMULATOR=fex`, default) or `box64`; on x86_64 keeps `vglrun`. Also
+  pins the FEX rootfs/thunk env **and the software-GL env** (see §2).
+- **`setup.sh`** `uname -m` branch → `Dockerfile.arm64` + `linux/arm64` + `EMULATOR=fex`,
+  passes `/dev/mali0` + `video`/`render` groups, skips x86 GPU detection.
+- **`docker-compose.yml`** — `DOCKERFILE`/`PLATFORM`/`EMULATOR` knobs (x86 path unchanged).
+- **CI** — `arm64-validate` leg (`docker buildx --check` + `bash -n`; a real build needs
+  the board + a multi-hour emulated FEX compile).
 
-| Device | GPU / stack | Max desktop GL | Verdict |
-|---|---|---|---|
-| **Radxa Orion O6 / O6N** (CIX P1, Mali Immortalis-G720) | ARM proprietary Mali (`mali_kbase` + Vulkan 1.4 `r54p1`) + **Zink** | **4.6** (Zink-on-Vulkan) | ✅ **Proven feasible & GPU-accelerated** (see Phase 0). |
-| Raspberry Pi 5 (VideoCore VII / V3D) | V3D + V3DV | **3.1** core | ⚠️ Out of scope. V3D can't give a desktop GL 4.x core context → likely broken/unplayable. |
+The GL thunk **does** engage for the real game: the Dofus log shows
+`Renderer: llvmpipe (LLVM 15.0.6, 128 bits)` — that's the **native aarch64** llvmpipe
+(LLVM 15 = the debian host; the x86 rootfs Mesa is LLVM 20), reached via the FEX GL thunk
++ `AppConfig/Dofus.x64.json` `{"ThunksDB":{"GL":1}}`. So rendering is native software, not
+double-emulated.
 
 ---
 
-## Verified GPU stack on the O6N (board facts)
+## 2. The performance fix — software GL, ~245× (the single biggest win)
 
-- OS: **Debian 12 bookworm aarch64**, kernel `6.6.89-3-sky1` (Radxa Sky1), 12 cores /
-  46 GB RAM. GNOME-Wayland session. Docker 29.6.1 (rootless).
+**Symptom:** the game was ~2.4 FPS (glxgears on the game path) — effectively frozen.
+
+**Root cause:** the CIX Mali userspace puts its proprietary `libGL`/`libglvnd` ahead of
+Mesa (`/etc/ld.so.conf.d/00-cixgpu-pro.conf`, `01-cixgpu-compat.conf`). So `libGL`
+resolved to the Mali driver, which — with no usable GPU path headless — fell back to
+Mesa's **`softpipe`** (the *slow reference* rasterizer) or failed GLX outright
+(`couldn't find RGB GLX visual or fbconfig`).
+
+**Fix (in `ankama-launcher.sh`, aarch64 branch):** force standard Mesa **`llvmpipe`**:
+```sh
+export LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu      # std Mesa before the cix /opt libs
+export __GLX_VENDOR_LIBRARY_NAME=mesa                  # glvnd: Mesa vendor, not cix
+export GALLIUM_DRIVER=llvmpipe                         # fast rasterizer, not softpipe
+```
+Measured on the exact game path (x86_64 under FEX, on the real Xvnc `:0`): **2.4 → ~590
+FPS** glxgears. Xvnc's GLX is fine once Mesa is used — **no need to change the X server**.
+
+### Runtime profile (why ~5–10 FPS in the real game, and why 1080p is fine to keep)
+Live `top -H` while Dofus renders:
+- **Main thread pegged at ~100% of one core** — the FEX-emulated Unity main loop + GL
+  command submission (through the thunk). This is the bottleneck.
+- 12 `llvmpipe-*` worker threads, several only 17–70% busy — **waiting on the main
+  thread**, i.e. *not* fill-rate-bound.
+- System at **0% idle** (all 12 cores used).
+
+So the game is **CPU/main-thread-bound, not resolution-bound** → lowering resolution
+barely helps, so **keep 1080p** (Dofus UI is poor at lower res). The CPU has
+`atomics`/`lrcpc`/`ilrcpc`, so FEX already uses cheap hardware TSO emulation — FEX tuning
+won't move the needle. The real remaining lever is **in-game graphics settings**
+(quality/shadows/effects/view-distance), which cut draw-call submission *and*
+rasterization while keeping the 1080p UI. ~5–10 FPS at 1080p software is near the ceiling
+for this approach; Dofus combat is turn-based so it's playable.
+
+---
+
+## 3. GPU acceleration — investigated deeply, BLOCKED by the proprietary driver
+
+This section is the full record so nobody re-treads it. **Conclusion: the GPU cannot be
+used by a headless container compositor on this board.** It's not an "ARM" or "Mali"
+limitation in general — it's specific to CIX's **proprietary Mali blob**.
+
+### Board GPU facts
 - GPU: **Mali-G720-Immortalis**, ARM **proprietary** driver — kernel `mali_kbase`,
-  userspace Vulkan **1.4.305** `r54p1` (`libmali.so`). **NOT** panthor/PanVK.
-- **GPU device node = `/dev/mali0`** (char 10,114, world-rw). The `/dev/dri/renderD12x`
-  nodes are **display controllers** (CIXH5010 / `linlondp`), *not* the GPU — so the
-  container passes through **`/dev/mali0`**, not a DRI render node.
-- Desktop OpenGL = **Zink** (GL-on-Vulkan) from CIX's `cix-mesa` (`cixgpu-compat`,
-  Mesa 25.1.5). Vulkan ICD: `/etc/vulkan/icd.d/mali.json` → `libmali.so`.
-- **Mali userspace is apt-installable** (no blob-hunting) from the board's repos:
-  - `https://archive.cixtech.com/debian bookworm main`
-  - `https://radxa-repo.github.io/cd8180-bookworm cd8180-bookworm main`
-  - Packages: `cix-gpu-umd` (libmali/Vulkan), `cix-mesa` (Zink), `cix-libglvnd`,
-    `cix-libdrm` — or the `task-cix-gpu` metapackage.
-- User needs groups **`video`(44)** + **`render`(105)** for GPU access.
+  userspace `libmali.so` (Vulkan 1.4 `r54p1`). **NOT** open Panfrost/PanVK.
+- GPU device node = **`/dev/mali0`** (world-rw). Every `/dev/dri` node (`card0–4`,
+  `renderD128–132`) is the **`linlondp` display controller**, *not* the GPU — there is
+  **no GPU DRM render node**.
+- Userspace is apt-installable: `cix-gpu-umd` (libmali + Vulkan ICD
+  `/etc/vulkan/icd.d/mali.json`), `cix-mesa` (Zink), `cix-libglvnd`, `cix-libdrm`. From
+  the CIX archive (`archive.cixtech.com/debian bookworm`) or the Radxa mirrors. The CIX
+  archive's TLS cert is untrusted in a slim container → either use the Radxa mirror or
+  `Acquire::https::archive.cixtech.com::Verify-Peer "false"`. `libmali.so` also needs
+  `libdrm2` + `libwayland-server0` (not auto-pulled).
+
+### What DOES work
+- **Vulkan reaches Mali in-container** (`vulkaninfo` → `Mali-G720-Immortalis`) with just
+  `--device /dev/mali0`. This is real but only useful to Vulkan apps — **Dofus is OpenGL**.
+- Emulated x86_64 Vulkan under FEX reaches Mali too (Phase 0, via the Vulkan thunk).
+- The **GBM EGL platform** reaches Mali: `eglinfo` GBM section → `EGL vendor: ARM,
+  Valhall r54p1`. Surfaceless/device EGL → Mesa (software) only.
+
+### Driver-selection mechanism (libglvnd)
+Two EGL vendors ship: Mesa (`libEGL_mesa.so`) and **cix** (`libEGL_cix.so`, ARM Mali) via
+`/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json`. `cixgpu-compat`'s `app.json`
+routes per-executable (e.g. `Xwayland`, `gnome-shell`, `firefox` → cix). Force any app
+with `__EGL_VENDOR_LIBRARY_FILENAMES=…/40_cix.json`.
+
+### The wall (everything tried)
+A headless GPU display needs a **GBM-device compositor** that renders on the GPU and hands
+frames to a capture path. None work here:
+- **weston headless** → falls back to `EGL_MESA_device_software` (llvmpipe); forcing the
+  cix vendor **SIGSEGVs** (proprietary EGL rejects weston's surfaceless/pbuffer path).
+- **mutter `--headless`** → no Wayland socket without logind/DRM-master in a rootless
+  container.
+- **Mesa/Zink on GBM** (would give DMABuf + Mali via the Vulkan ICD) → **can't bind GBM**:
+  Mesa needs a GPU render node and there is none (linlondp has no Mesa render driver).
+- **`gst-wayland-display`** (games-on-whales Smithay — the *right* tool, explicit
+  GBM+DMABuf, no DRM-master): builds and runs on arm64 (on an **Ubuntu 24.04** base for
+  GStreamer 1.24), but doesn't work on this GPU even after patching:
+  1. It discovers GPUs via `EGLDevice::enumerate()` (EGL **device** platform) — the cix
+     Mali EGL is **GBM-platform-only** and never registers as a device. → Patched
+     `setup_renderer` to build the `EGLDisplay` from a `GbmDevice` (compiles).
+  2. `new_gbm_device()` resolves the node via `DrmNode::dev_path()` → **udev**, absent in
+     the container. → Patched with a udev-free `/dev/dri` scan (compiles).
+  3. **Still fails:** `gbm_create_device()` from the cix `libgbm` returns **`ENOENT`** on
+     the `renderD128` *render* node — even though `eglinfo`'s GBM works. The cix GBM
+     appears to only allocate on the **KMS card** path (how the desktop uses Mali),
+     needing **DRM-master + seat (seatd/logind) on a free `card*` head**.
+
+### Is the CIX SDK enough? — *necessary, not sufficient*
+The CIX SDK / the proper `r54p1` libmali **does** provide the DMABuf EGL extensions
+(`EGL_EXT_image_dma_buf_import[_modifiers]`) the Radxa-mirror `r53p0` lacked — that
+unblocks the *driver* layer. But the SDK is the full BSP source (`repo` manifest
+`cix-linux/linux_repo/cix-manifest`, needs Ubuntu-22.04/Debian-11 host, ~100 GB, and
+Radxa note **"container support is problematic"**). It does not turn the GBM-only/KMS-bound
+proprietary blob into a headless-render-node GPU; `libmali` stays a blob.
+
+### What would actually be necessary for GPU (if someone pursues it)
+1. ✅ Proper `r54p1` libmali (DMABuf) — solved.
+2. ✅ Device access: `/dev/mali0` + `/dev/dri` via a udev rule
+   `SUBSYSTEM=="drm", KERNEL=="renderD*"|"card*", MODE="0666"` (rootless Docker can't map
+   the host `render`/`video` gids; the host user IS in them).
+3. ◑ Compositor port (gst-wayland-display GBM-platform + udev-free patches) — ~80% done.
+4. ❌ The hard part: make the cix GBM allocate on a **KMS card node** with **DRM-master +
+   seatd/libseat** on a **free `card*` head** (the desktop holds one), inside a rootless
+   container — i.e. drive Mali the way the desktop does, headless. This is real,
+   uncertain engineering, and it's exactly what the platform is not designed to do.
+
+### The clean alternative: a board with an *open* GPU driver
+The whole wall is the proprietary blob (no render node, no headless DMABuf). Boards whose
+GPU uses an **open Mesa driver** (real render node + DMABuf) make the headless-container
+GPU path "just work":
+- **RK3588 (Radxa Rock 5B, Orange Pi 5, …)** — Mali **G610 + open Panfrost/PanVK** +
+  Zink for GL 4.x + 8 cores. **Best bet** for GPU-accelerated emulated Dofus.
+- **Raspberry Pi 5** — open V3D driver (container-friendly), **but** native GL caps at
+  3.1 (Dofus needs 4.5 → Zink-on-V3DV, unproven) and only 4 weaker cores for FEX.
+- Caveats everywhere: still FEX-emulated x86 (CPU-bound), GL 4.5 via Zink on a mobile GPU
+  is unproven, and the emulated Unity main thread remains a factor. A GPU board helps but
+  isn't a magic bullet given the emulation cost.
 
 ---
 
-## Phase 0 — validation spike (DONE, reproducible recipe)
-
-Run on the board, outside Docker. Proves (a) FEX runs the x86_64 binaries and (b) an
-emulated x86_64 GL/Vulkan app reaches the Mali GPU via FEX thunks.
-
-### 1. Build FEX from source **with thunks** (Debian 12, clang-14 works)
+## 4. Reproducible recipe — FEX from source with thunks (Debian 12, the Phase-0 spike)
 
 ```bash
-# Build deps (beyond the FEX wiki list, these were also required on Debian 12):
+# Beyond the FEX wiki deps, Debian 12 also needs:
 sudo apt-get install -y git cmake ninja-build pkgconf clang llvm lld binfmt-support \
   libssl-dev python3-setuptools nasm python3-clang squashfs-tools squashfuse \
   g++-x86-64-linux-gnu libgcc-12-dev-amd64-cross libstdc++-12-dev-amd64-cross \
   libgcc-12-dev-i386-cross libstdc++-12-dev-i386-cross \
-  llvm-dev libclang-cpp-dev libclang-14-dev \
-  libclang-dev libxcb-present-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-glx0-dev \
-  libxcb-shm0-dev libxshmfence-dev libvulkan-dev libx11-dev libxext-dev libxfixes-dev \
-  libxrender-dev libxcb1-dev libxrandr-dev libxi-dev libasound2-dev libwayland-dev \
-  libxkbcommon-dev libx11-xcb-dev libglvnd-dev
-# mesa GL/EGL dev + libdrm-dev MUST match the installed backports mesa (else conflicts):
+  llvm-dev libclang-cpp-dev libclang-14-dev libclang-dev libxcb-present-dev \
+  libxcb-dri2-0-dev libxcb-dri3-dev libxcb-glx0-dev libxcb-shm0-dev libxshmfence-dev \
+  libvulkan-dev libx11-dev libxext-dev libxfixes-dev libxrender-dev libxcb1-dev \
+  libxrandr-dev libxi-dev libasound2-dev libwayland-dev libxkbcommon-dev libx11-xcb-dev \
+  libglvnd-dev
 sudo apt-get install -y -t bookworm-backports mesa-common-dev libgl-dev libglx-dev \
-  libopengl-dev libegl-dev libgles-dev
-sudo apt-get install -y libdrm-dev=2.4.123-1~bpo12+1 libdrm2=2.4.123-1~bpo12+1 \
-  libdrm-radeon1=2.4.123-1~bpo12+1 libdrm-nouveau2=2.4.123-1~bpo12+1 \
-  libdrm-freedreno1=2.4.123-1~bpo12+1 libdrm-tegra0=2.4.123-1~bpo12+1 \
-  libdrm-etnaviv1=2.4.123-1~bpo12+1 libdrm-amdgpu1=2.4.123-1~bpo12+1 \
-  libdrm-common=2.4.123-1~bpo12+1
-
-git clone --recurse-submodules --shallow-submodules https://github.com/FEX-Emu/FEX.git
-cd FEX && mkdir Build && cd Build
+  libopengl-dev libegl-dev libgles-dev      # must match the backports mesa
+git clone --recurse-submodules --shallow-submodules -b FEX-2605 \
+  https://github.com/FEX-Emu/FEX.git && cd FEX && mkdir Build && cd Build
 CC=clang CXX=clang++ cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release \
   -DUSE_LINKER=lld -DENABLE_LTO=True -DBUILD_TESTING=False -DENABLE_ASSERTIONS=False \
   -DBUILD_THUNKS=True -DBUILD_FEXCONFIG=False \
   -DLLVM_DIR=/usr/lib/llvm-14/lib/cmake/llvm -G Ninja ..
 ninja && sudo ninja install && sudo ninja binfmt_misc
-```
-Installs: `FEXInterpreter`/`FEXBash`/`FEXServer`, guest thunks in
-`/usr/share/fex-emu/GuestThunks`, host thunks in
-`/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks`, overlay map `/usr/share/fex-emu/ThunksDB.json`
-(GL, Vulkan, drm, asound, wayland — note: no EGL entry).
-
-### 2. Fetch the x86 rootfs (headless → force TTY UI; zenity fails with no display)
-
-```bash
+# rootfs (headless: force TTY UI; zenity fails). NOTE: FEX extracts to
+# ~/.local/share/fex-emu/RootFS/<distro>, NOT ~/.fex-emu — locate it explicitly.
 FEXRootFSFetcher -y -x --force-ui=tty --distro-name=ubuntu --distro-version=24.04 --distro-list-first
-# Extracts to ~/.fex-emu/RootFS/Ubuntu_24_04/ (+ .sqsh). The config path is flaky, so
-# pin the rootfs explicitly on every run:
-export FEX_ROOTFS=$HOME/.fex-emu/RootFS/Ubuntu_24_04
-export FEX_THUNKHOSTLIBS=/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks
-export FEX_THUNKGUESTLIBS=/usr/share/fex-emu/GuestThunks
-```
-
-### 3. Enable a thunk per app and test the GPU
-
-Thunks are **opt-in per executable** via `~/.fex-emu/AppConfig/<exe>.json`:
-```bash
+# enable a thunk per app, e.g. test Vulkan→Mali:
 mkdir -p ~/.fex-emu/AppConfig
 echo '{ "ThunksDB": { "Vulkan": 1, "GL": 1 } }' > ~/.fex-emu/AppConfig/vulkaninfo.json
-FEXBash -c "vulkaninfo --summary | grep -iE 'deviceName|driverInfo|apiVersion'"
+FEXBash -c "vulkaninfo --summary"   # → Mali-G720-Immortalis (vs llvmpipe without the thunk)
 ```
 
-### Phase 0 RESULTS (verified 2026-06-29)
-
-- `FEXBash -c 'uname -m'` → **x86_64** ✅ (FEX runs x86_64 on the CIX P1).
-- x86_64 `vulkaninfo` **without** thunk → `llvmpipe` (software).
-- x86_64 `vulkaninfo` **with** Vulkan thunk → **`Mali-G720-Immortalis`, apiVersion
-  1.4.305, driver r54p1** ✅ — identical to the host. **Emulated x86_64 reaches the
-  real Mali GPU.**
-
----
-
-## Phase 1a — GPU plumbing PROVEN inside a container (2026-06-30)
-
-Built a minimal `debian:12-slim` arm64 image on the O6N with just the CIX Mali
-userspace + `vulkan-tools`, ran it with `--device /dev/mali0`:
-
-```
-deviceName = Mali-G720-Immortalis
-driverName = Mali-G720-Immortalis
-apiVersion = 1.3.296   driverInfo = v1.r53p0-...
-```
-
-**The container reaches the real Mali GPU** (no llvmpipe) — so `/dev/mali0` + the
-apt-installed userspace is the whole story; no host blob bind-mounts needed.
-Specifics learned (all folded into `Dockerfile.arm64`):
-
-- **Repos:** the public CIX archive's HTTPS cert is **untrusted inside a slim
-  container** (private CA → `Could not handshake`), so apt falls back to the
-  **Radxa repos** (`radxa-repo.github.io/{bookworm,cd8180-bookworm}`), which carry
-  the same `cix-*` packages. Use `[trusted=yes]` (skips GPG; the Radxa key isn't in
-  the image). The Radxa userspace is slightly older (**r53p0 / Vulkan 1.3** vs the
-  host's r54p1 / 1.4) but **works fine against the kernel `mali_kbase`** — exact
-  version-matching to the host is NOT required.
-- **Missing runtime deps:** `libmali.so` links `libdrm.so.2` + `libwayland-server.so.0`
-  which the `cix-*` packages do **not** pull — without `libdrm2` + `libwayland-server0`
-  the ICD fails to load and the loader reports "no drivers." (A leftover
-  `libxcb-dri3.so.0` warning from a secondary ICD scan is benign.)
-- **Build quirk:** rootless BuildKit on the board has no DNS in the default build
-  network → build with **`docker build --network=host`**.
-- **GPU node:** `/dev/mali0` is `crw-rw-rw-` (world-rw), so rootless `--device`
-  passthrough needs no extra perms; `video`/`render` groups are belt-and-suspenders.
-
-The full chain (x86_64 `vulkaninfo` **under FEX** in the container → Mali) composes
-Phase 0 (FEX→Mali on the host) with this (Mali in a container) — the in-image FEX
-build is the only remaining unproven layer, and it's a direct port of the proven
-Phase-0 host recipe.
-
-## Consequence for the game's display path (GL, not Vulkan)
-
-Dofus uses **OpenGL**, which on this board only hits the GPU via **Zink → Vulkan**, and
-Zink needs a **GPU-backed display surface**. A software **Xvnc + GLX would fall back to
-llvmpipe**. So the default TigerVNC/Xvnc path will **not** GPU-accelerate the game on
-ARM. The game must run on a **GPU-backed compositor** — reuse the **webrtc backend's
-Xwayland-rootful + gst-wayland-display** approach (`docs/webrtc.md`), where the Mali GPU
-provides the GL surface (and can also encode the stream). This is **required** on ARM,
-not optional.
+### Build/runtime gotchas folded into the repo
+- rootless BuildKit on the board has no build-network DNS → `docker build --network=host`.
+- `Dockerfile.arm64` finds the FEX rootfs by `find` (XDG path) with a hard empty-guard so
+  it can never `cp -a /.` (an early bug that copied the host root incl. `/proc`).
+- `entrypoint.sh` uses the **selected backend's** `setpasswd.sh` (TigerVNC's is
+  openssl-based) instead of hardcoding KasmVNC's `vncpasswd` (absent on arm64).
+- `ui/index.html` has a ScriptProcessorNode audio fallback for non-secure contexts
+  (AudioWorklet is unavailable over `http://<lan-ip>`).
 
 ---
 
-## Already wired in the repo (hardware-independent, arch-gated)
+## 5. Container device/passthrough cheat-sheet
 
-The emulator selection is in place; the x86_64 VirtualGL path is unchanged:
-- `core/launcher/ankama-launcher.sh` — on `aarch64`, prepends `FEXInterpreter`
-  (`EMULATOR=fex`, default) or `box64` (`EMULATOR=box64`) via `EMU_PREFIX`. On x86_64 it
-  still uses `vglrun -d egl0`.
-- `EMULATOR` plumbed through `entrypoint.sh`, `core/supervisor/launcher.conf`, `.env.example`.
-
----
-
-## Remaining phases
-
-### Phase 1 — `Dockerfile.arm64` — ✅ DONE (2026-06-30, built + run on the O6N)
-`debian:12` (bookworm) arm64, reuses all `core/` scripts. Installs CIX/Radxa Mali
-userspace (`cix-gpu-umd cix-mesa cix-libglvnd cix-libdrm` + `libdrm2 libwayland-server0`)
-+ FEX-2605 from source (`-DBUILD_THUNKS`) + Ubuntu-24.04 x86 rootfs (extracted to
-`/opt/fex-rootfs`) + per-app thunk AppConfig + the streaming stack + tigervnc.
-- **1a (GPU-plumbing proof):** ✅ container with `--device /dev/mali0` → `vulkaninfo` =
-  **Mali-G720-Immortalis**, no llvmpipe — proven both in a minimal image and in the full
-  running container.
-- **1b (launcher under FEX):** ✅ the x86_64 Electron launcher runs under FEXInterpreter
-  on the board (`FEXServer`+`zaap` alive; full bootstrap in the log; web UI HTTP 200).
-- Gotchas folded in: FEX extracts the rootfs to `/root/.local/share/fex-emu/RootFS/...`
-  (XDG, not `~/.fex-emu`) — locate it by `find` with a hard empty-guard; rootless
-  BuildKit needs `--network=host`; the shared `entrypoint.sh` no longer hardcodes
-  KasmVNC's `setpasswd` (uses the selected backend's, non-fatal).
-
-### Phase 3 — GPU-backed display (and the ARM webrtc path)
-Wire the **Xwayland-rootful + gst-wayland-display** compositor (the `backends/webrtc/`
-approach) so the game's `GL → Zink → Mali` works, then in-game play-test + FPS. (A
-software Xvnc backend runs but only on llvmpipe — proven: the tigervnc arm64 image
-reaches Mali via Vulkan but its *display* is llvmpipe, so the game would be CPU-rendered.)
-
-**Phase 3 display-stack facts (probed on the O6N host, 2026-06-30):**
-- Every `/dev/dri` node — `card0–4` AND `renderD128–132` — is the **`linlondp`**
-  display-controller driver, **not** the GPU. The GPU is only `/dev/mali0`. So a
-  compositor that expects a DRM **render node** for the GPU (wlroots/Smithay GBM) finds
-  only display controllers — the standard headless-GPU recipe doesn't map cleanly.
-- **The GPU EGL path is the `GBM` platform:** `eglinfo` GBM section reports
-  `EGL vendor: ARM`, `1.5 Valhall-"r54p1"` = the proprietary Mali driver. ✅
-- **`surfaceless` EGL → `Mesa Project`** (Zink/llvmpipe), i.e. NOT the GPU. ✗
-- Consequence: the headless compositor must render GL through the **GBM/Mali EGL**,
-  not surfaceless. `weston` is apt-installable (bookworm 10.0.1); `gnome-shell` +
-  `Xwayland` are on the host (and **`Xwayland` is in `cixgpu-compat`'s "cix" proprietary
-  list** — promising for an Xwayland-rootful game display).
-
-**Phase 3 spike results (in-container, on `dofus-arm64` + weston/Xwayland, 2026-06-30):**
-- ✅ **Headless GBM reaches Mali INSIDE the container:** `eglinfo` GBM section →
-  `EGL vendor: ARM, Valhall r53p0` with just `--device /dev/mali0 --device /dev/dri`.
-  The ARM GBM path uses `/dev/mali0` (world-rw), so no DRM-master fight with the host.
-- **GPU driver selection = libglvnd EGL vendor.** Two vendors ship: Mesa
-  (`libEGL_mesa.so`, software/Zink) and **cix** (`libEGL_cix.so`, ARM Mali) via
-  `/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json`. `cixgpu-compat` picks per
-  executable from `app.json`; force it for any app with
-  `__EGL_VENDOR_LIBRARY_FILENAMES=/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json`.
-- ✗ **weston is a dead end here.** Its headless backend defaults to the Mesa *software*
-  EGL device (it can't open the `linlondp` `/dev/dri` render nodes — `render`-group
-  perms — and falls back to `EGL_MESA_device_software` = llvmpipe). Forcing the cix
-  vendor makes weston **segfault** — the proprietary Mali EGL doesn't support weston's
-  surfaceless/pbuffer headless path; it wants a real **GBM device**.
-- ⇒ A GBM-device-based headless compositor is required. Candidates tried/assessed:
-  - **`mutter --headless`** — ✗ creates no Wayland socket without logind/seat (its
-    native backend wants DRM master); not viable headless in a rootless container.
-  - **`gst-wayland-display`** (games-on-whales Smithay — the webrtc backend's
-    compositor, the *right* tool: explicit GBM device + DMABuf, no DRM master) — ✗ on
-    Debian 12 because it **requires GStreamer 1.24** (`gstreamer-allocators` `v1_24`
-    feature; Rust edition 2024 / ≥1.88). Debian 12 ships GStreamer **1.22** (and CIX's
-    `cix-gstreamer` is 1.22.1). This is exactly why the x86 webrtc image is Ubuntu-24.04.
-### Phase 3 — built the Ubuntu/GBM compositor; hit a proprietary-driver WALL (2026-06-30)
-Rebased the GPU image on **Ubuntu 24.04** and got the hard parts working on arm64:
-- ✅ **CIX Mali userspace installs & runs on Ubuntu noble** (`vulkaninfo` → Mali-G720).
-  Gotcha: the bookworm CIX/Radxa repos also carry a patched ffmpeg (`+cix`) that breaks
-  noble GStreamer — so **remove the CIX repos right after installing the Mali debs**
-  (the libs live in `/opt`, they persist).
-- ✅ **GStreamer 1.24 + libwayland 1.23 + Rust + `gst-wayland-display` all build on
-  arm64** (`waylanddisplaysrc` plugin loads). (`gst-wayland-display` needs GStreamer
-  1.24 — the reason for the Ubuntu base.)
-- ✅ render-node access solved with a **udev rule** `SUBSYSTEM=="drm", KERNEL=="renderD*",
-  MODE="0666"` (rootless Docker can't map the host `render` gid; the nodes are `0660`).
-
-**THE WALL — the Smithay/GBM headless-compositor model is incompatible with this GPU:**
-- The Mali GPU has **no DRM render node** — every `/dev/dri` node is the `linlondp`
-  *display controller*. The GPU is reachable only via `/dev/mali0`.
-- The **only** EGL that renders on Mali is the **proprietary `libEGL_cix`** (GBM platform
-  → `vendor ARM`), and it exposes **NO DMABuf extensions**
-  (`EGL_EXT_image_dma_buf_import*` absent). `gst-wayland-display`'s Smithay compositor
-  **requires DMABuf** → it gets "Supported DMA formats: []" and **SIGSEGVs**.
-- The **Mesa/Zink** EGL (which *does* support DMABuf and can render on Mali via the Mali
-  Vulkan ICD) **can't initialize on GBM** here — Mesa needs a GPU DRM render node to bind
-  GBM, and there is none (the linlondp nodes have no Mesa render driver). EGL GBM with
-  Mesa/Zink returns nothing.
-- weston/mutter headless are also out: weston's surfaceless EGL **SIGSEGVs** under the
-  proprietary driver; mutter `--headless` needs logind/DRM-master (no Wayland socket in a
-  rootless container).
-- Net: Mali rendering on this board only happens through the **proprietary EGL on the
-  desktop KMS path** (mutter/Xorg holding DRM master on a `linlondp` head) — which the
-  proprietary stack supports but does NOT expose as the headless/offscreen/DMABuf
-  primitives every Linux game-streaming compositor is built on.
-
-**UPDATE — the CIX SDK (`r54p1` libmali) IS the missing driver piece, but not sufficient
-alone (2026-06-30, deeper dig):**
-- The earlier "no DMABuf" conclusion was an artifact of the **Radxa mirror's older
-  `r53p0`** libmali. The **CIX archive's `r54p1`** (`2.0.0-cixdeb12-260603`, what the host
-  runs) **does advertise `EGL_EXT_image_dma_buf_import` + `_modifiers` on GBM**. Installed
-  it in-container by bypassing the cixtech TLS cert
-  (`Acquire::https::archive.cixtech.com::Verify-Peer "false"` + `[trusted=yes]`).
-- With `r54p1`, the cix EGL initializes on Mali under Smithay (gets past the SIGSEGV).
-- **But `gst-wayland-display` still doesn't run on this GPU without source patches**, because
-  it assumes a Mesa-style GPU:
-  1. Its renderer uses `EGLDevice::enumerate()` (the EGL *device* platform), which on this
-     board only exposes **Mesa** devices — the proprietary Mali EGL is **GBM-platform-only**
-     and never registers as an EGL device. → Patched `setup_renderer` to build the
-     `EGLDisplay` from a **GbmDevice** instead (compiles, routes to Mali).
-  2. `new_gbm_device()` resolves the node via `DrmNode::dev_path()` → **udev**, which isn't
-     populated in the container. → Patched with a udev-free `/dev/dri` scan fallback.
-  3. **Still failing:** `new_gbm_device` returns `None` (gbm_create_device on the
-     `renderD128` *render* node), and the dmabuf format list stays empty. Likely the
-     `linlondp` **render** nodes don't support GBM allocation (only the **card**/KMS nodes
-     do — which is how the host desktop uses Mali, needing DRM-master). Next would be
-     pointing the compositor at a KMS card node (DRM-master/seat handling) or further
-     Smithay patches. **This is a real multi-step compositor port, not a drop-in.**
-- **Bottom line for "is the SDK enough?": necessary, not sufficient.** The SDK unblocks the
-  driver/DMABuf layer; a working GPU display still needs gst-wayland-display (or another
-  compositor) ported to the GBM-only / KMS-card Mali model + container udev/DRM-master.
-
-**Realistic options (none easy):**
-1. **Accept software (llvmpipe) for now** — the shipped tigervnc image already plays the
-   game CPU-rendered. Viable stopgap; Dofus is not GPU-heavy.
-2. **Xorg + cix GL on a spare `linlondp` KMS head** (the board has `card0–4`): give the
-   container a free card + DRM master, run real Xorg with the cix GL driver (no Wayland,
-   no DMABuf, no Smithay), game renders on Mali via GLX, capture with x11vnc → gateway.
-   Most promising GPU path, but needs DRM-master/seat handling in a rootless container.
-3. **Wait for open-source Mali** — if CIX/Radxa ship **panthor + PanVK** (Mesa), the GPU
-   gains a real DRM render node + DMABuf, and the gst-wayland-display path "just works"
-   (that was the original Phase-0 assumption before we found it's the proprietary blob).
-- **rootless-Docker device note:** pass `--device /dev/mali0` (world-rw) + the `/dev/dri`
-  nodes (need the udev `0666` rule); the host user is in `render`(105)/`video`(44).
-
-**The ARM webrtc image must be Debian-12-based, NOT Ubuntu-24.04** like the x86 webrtc
-image. Rationale (resolves the blockers that made webrtc "x86-only"):
-- **Base clash → Debian.** The CIX Mali userspace (`cix-*` debs, libmali, Zink) is built
-  for bookworm; a Debian-12 base keeps it compatible. (Cost: Debian ships GStreamer
-  **1.22**, not 1.24 — but `gst-wayland-display`/`webrtcsink` build against ≥1.22, and
-  `gst-plugins-rs` 0.14 only needs ≥1.22. Rust edition-2024 comes from `rustup`, fine on
-  arm64.)
-- **Login browser → `chromium` (arm64).** On Debian `chromium` is a real arm64 `.deb`
-  (NOT Ubuntu's snap stub) — **already proven**: `Dockerfile.arm64` installs
-  `chromium`+`chromium-sandbox` and the launcher's login browser works. So drop the
-  `google-chrome` amd64 install the x86 webrtc image uses.
-- **Video encode → `cix-gstreamer`.** The board has no Mesa VA-API (`vah264enc` won't
-  exist); it encodes through a separate **VPU**. CIX ships **`cix-gstreamer` 1.22.1**
-  (VPU-aware) — the candidate encoder source for `webrtcsink` (vs the x86 `vah264enc`).
-  Exact element TBD on hardware.
-- **FEX in the image too.** The game runs emulated, so this image also bakes FEX +
-  thunks + the x86 rootfs (same recipe as `Dockerfile.arm64`).
-
-### Phase 4 — setup / compose / CI multi-arch
-`setup.sh` `uname -m` branch: pick `Dockerfile.arm64`, set `EMULATOR=fex`, skip the
-x86 AMD/NVIDIA/VirtualGL host detection, but **pass `/dev/mali0`** + groups
-`video`/`render` in `docker-compose.override.yml`. Parameterize `docker-compose.yml`
-`dockerfile:`/`platform:`. Add an arm64 CI build leg (build-only; play-test needs HW).
-
----
-
-## Container device/passthrough cheat-sheet
-
-- Device: **`/dev/mali0`** (the GPU). Optionally `/dev/dri` for KMS/display if the
-  compositor needs it.
-- Groups: `video`, `render` (host GIDs 44 / 105 on this board).
-- Vulkan ICD inside the image: `cix-gpu-umd` provides `/etc/vulkan/icd.d/mali.json`.
+- Devices: `/dev/mali0` (world-rw) + `/dev/dri`. For GPU experiments add a udev rule
+  making `renderD*`/`card*` `0666` (rootless can't map the `render`/`video` gids).
+- Groups: `--group-add 44` (video) `--group-add 105` (render) — host GIDs on this board.
 - FEX thunks: guest `/usr/share/fex-emu/GuestThunks`, host
-  `/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks`; enable per-app via
-  `AppConfig/<exe>.json` `{"ThunksDB":{"GL":1,"Vulkan":1}}`.
+  `/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks`; per-app via
+  `~/.fex-emu/AppConfig/<exe>.json` `{"ThunksDB":{"GL":1,"Vulkan":1}}`.
+- Software-GL env (the perf fix): `LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu`,
+  `__GLX_VENDOR_LIBRARY_NAME=mesa`, `GALLIUM_DRIVER=llvmpipe`.
 
 ---
 
-## Verification checklist
+## 6. Phase status
 
-- **Phase 0 (done):** x86_64 `vulkaninfo` under FEX → Mali-G720 (not llvmpipe). ✅
-- **Phase 1a:** same, but inside the arm64 container (`--device /dev/mali0`).
-- **Phase 1b:** Ankama launcher (Electron) window opens under FEX.
-- **Phase 3:** Dofus game log shows Mali `Renderer:` + `OpenGL 4.6` (via Zink), and the
-  game is interactive on the GPU-backed compositor; measure FPS vs llvmpipe.
-- **No x86 regression:** an amd64 `docker build` + TigerVNC launch still uses `vglrun`
-  (the `EMULATOR` change is arch-gated, default unchanged on x86_64).
+| Phase | What | State |
+|---|---|---|
+| 0 | FEX + thunks on the board; emulated x86 `vulkaninfo` → Mali | ✅ DONE |
+| 1 | `Dockerfile.arm64` builds + runs; launcher + game under FEX | ✅ DONE |
+| 2 | arch-gated launcher (`EMU_PREFIX`, FEX env, software-GL env) | ✅ DONE |
+| 4 | `setup.sh`/compose/CI multi-arch | ✅ DONE |
+| — | Software-render perf fix (llvmpipe, ~245×) | ✅ DONE |
+| 3 | GPU-backed display | ❌ BLOCKED (proprietary Mali; see §3) |
+
+Branch: `arm64-support`. The game is playable software-rendered at 1080p; GPU needs an
+open-driver board or upstream changes to the CIX Mali stack.
