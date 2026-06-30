@@ -88,6 +88,19 @@ fi
 EMU_PREFIX=()
 case "$ARCH" in
     aarch64|arm64)
+        # ── Fast software GL (the dominant ARM64 perf fix) ───────────────
+        # The GPU can't be reached headlessly on this proprietary Mali stack
+        # (see docs/arm64.md), so the game renders in software. But the CIX Mali
+        # userspace puts its GL/glvnd ahead of Mesa (ld.so.conf 00-/01-cixgpu),
+        # so libGL resolves to the proprietary driver, which falls back to the
+        # SLOW `softpipe` rasterizer (or fails GLX) — measured 2.4 FPS glxgears.
+        # Forcing standard Mesa's `llvmpipe` instead is ~245x faster on the exact
+        # game path (x86_64 under FEX on Xvnc): ~590 FPS glxgears. So pin std
+        # Mesa + llvmpipe for the emulated game's GL.
+        export LD_LIBRARY_PATH="/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export __GLX_VENDOR_LIBRARY_NAME=mesa
+        export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
+        echo "[launcher] ARM64 — software GL pinned to Mesa llvmpipe (bypassing CIX softpipe)"
         EMULATOR="${EMULATOR:-fex}"
         case "$EMULATOR" in
             fex)
