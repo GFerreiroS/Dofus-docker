@@ -247,21 +247,75 @@ reaches Mali via Vulkan but its *display* is llvmpipe, so the game would be CPU-
     Debian 12 because it **requires GStreamer 1.24** (`gstreamer-allocators` `v1_24`
     feature; Rust edition 2024 / ≥1.88). Debian 12 ships GStreamer **1.22** (and CIX's
     `cix-gstreamer` is 1.22.1). This is exactly why the x86 webrtc image is Ubuntu-24.04.
-- **Open decision for the GPU display (next session):** either
-  (A) **build GStreamer 1.24 from source** on the Debian/arm image, then build
-  gst-wayland-display against it (heavy but keeps the proven CIX-on-Debian base); or
-  (B) **rebase the GPU image on Ubuntu 24.04** (gets GStreamer 1.24 + gst-wayland-display
-  for free, like the x86 webrtc image) and get the **bookworm CIX Mali debs working on
-  noble** (the open risk — glibc/dep deltas; the userspace is mostly self-contained in
-  `/opt/cixgpu-pro` + the glvnd vendor json, so it may port). (B) also yields the full
-  ARM **webrtc** backend. Then: Smithay compositor → Xwayland-rootful → force the cix EGL
-  vendor for `Xwayland`/`FEXInterpreter` → run the game → `glxinfo` must show Mali; and
-  capture the Xwayland display either via **x11vnc → the existing gateway** (GPU-render-
-  first, no encode) or the full webrtcsink pipeline. Render-node access works in rootless
-  Docker because the host user is in `render`(105)/`video`(44).
-- **rootless-Docker device note:** pass `--device /dev/mali0` (world-rw) AND the
-  `/dev/dri` nodes with `--group-add 44 --group-add 105`; the host user being in those
-  groups is what lets rootless map the access.
+### Phase 3 — built the Ubuntu/GBM compositor; hit a proprietary-driver WALL (2026-06-30)
+Rebased the GPU image on **Ubuntu 24.04** and got the hard parts working on arm64:
+- ✅ **CIX Mali userspace installs & runs on Ubuntu noble** (`vulkaninfo` → Mali-G720).
+  Gotcha: the bookworm CIX/Radxa repos also carry a patched ffmpeg (`+cix`) that breaks
+  noble GStreamer — so **remove the CIX repos right after installing the Mali debs**
+  (the libs live in `/opt`, they persist).
+- ✅ **GStreamer 1.24 + libwayland 1.23 + Rust + `gst-wayland-display` all build on
+  arm64** (`waylanddisplaysrc` plugin loads). (`gst-wayland-display` needs GStreamer
+  1.24 — the reason for the Ubuntu base.)
+- ✅ render-node access solved with a **udev rule** `SUBSYSTEM=="drm", KERNEL=="renderD*",
+  MODE="0666"` (rootless Docker can't map the host `render` gid; the nodes are `0660`).
+
+**THE WALL — the Smithay/GBM headless-compositor model is incompatible with this GPU:**
+- The Mali GPU has **no DRM render node** — every `/dev/dri` node is the `linlondp`
+  *display controller*. The GPU is reachable only via `/dev/mali0`.
+- The **only** EGL that renders on Mali is the **proprietary `libEGL_cix`** (GBM platform
+  → `vendor ARM`), and it exposes **NO DMABuf extensions**
+  (`EGL_EXT_image_dma_buf_import*` absent). `gst-wayland-display`'s Smithay compositor
+  **requires DMABuf** → it gets "Supported DMA formats: []" and **SIGSEGVs**.
+- The **Mesa/Zink** EGL (which *does* support DMABuf and can render on Mali via the Mali
+  Vulkan ICD) **can't initialize on GBM** here — Mesa needs a GPU DRM render node to bind
+  GBM, and there is none (the linlondp nodes have no Mesa render driver). EGL GBM with
+  Mesa/Zink returns nothing.
+- weston/mutter headless are also out: weston's surfaceless EGL **SIGSEGVs** under the
+  proprietary driver; mutter `--headless` needs logind/DRM-master (no Wayland socket in a
+  rootless container).
+- Net: Mali rendering on this board only happens through the **proprietary EGL on the
+  desktop KMS path** (mutter/Xorg holding DRM master on a `linlondp` head) — which the
+  proprietary stack supports but does NOT expose as the headless/offscreen/DMABuf
+  primitives every Linux game-streaming compositor is built on.
+
+**UPDATE — the CIX SDK (`r54p1` libmali) IS the missing driver piece, but not sufficient
+alone (2026-06-30, deeper dig):**
+- The earlier "no DMABuf" conclusion was an artifact of the **Radxa mirror's older
+  `r53p0`** libmali. The **CIX archive's `r54p1`** (`2.0.0-cixdeb12-260603`, what the host
+  runs) **does advertise `EGL_EXT_image_dma_buf_import` + `_modifiers` on GBM**. Installed
+  it in-container by bypassing the cixtech TLS cert
+  (`Acquire::https::archive.cixtech.com::Verify-Peer "false"` + `[trusted=yes]`).
+- With `r54p1`, the cix EGL initializes on Mali under Smithay (gets past the SIGSEGV).
+- **But `gst-wayland-display` still doesn't run on this GPU without source patches**, because
+  it assumes a Mesa-style GPU:
+  1. Its renderer uses `EGLDevice::enumerate()` (the EGL *device* platform), which on this
+     board only exposes **Mesa** devices — the proprietary Mali EGL is **GBM-platform-only**
+     and never registers as an EGL device. → Patched `setup_renderer` to build the
+     `EGLDisplay` from a **GbmDevice** instead (compiles, routes to Mali).
+  2. `new_gbm_device()` resolves the node via `DrmNode::dev_path()` → **udev**, which isn't
+     populated in the container. → Patched with a udev-free `/dev/dri` scan fallback.
+  3. **Still failing:** `new_gbm_device` returns `None` (gbm_create_device on the
+     `renderD128` *render* node), and the dmabuf format list stays empty. Likely the
+     `linlondp` **render** nodes don't support GBM allocation (only the **card**/KMS nodes
+     do — which is how the host desktop uses Mali, needing DRM-master). Next would be
+     pointing the compositor at a KMS card node (DRM-master/seat handling) or further
+     Smithay patches. **This is a real multi-step compositor port, not a drop-in.**
+- **Bottom line for "is the SDK enough?": necessary, not sufficient.** The SDK unblocks the
+  driver/DMABuf layer; a working GPU display still needs gst-wayland-display (or another
+  compositor) ported to the GBM-only / KMS-card Mali model + container udev/DRM-master.
+
+**Realistic options (none easy):**
+1. **Accept software (llvmpipe) for now** — the shipped tigervnc image already plays the
+   game CPU-rendered. Viable stopgap; Dofus is not GPU-heavy.
+2. **Xorg + cix GL on a spare `linlondp` KMS head** (the board has `card0–4`): give the
+   container a free card + DRM master, run real Xorg with the cix GL driver (no Wayland,
+   no DMABuf, no Smithay), game renders on Mali via GLX, capture with x11vnc → gateway.
+   Most promising GPU path, but needs DRM-master/seat handling in a rootless container.
+3. **Wait for open-source Mali** — if CIX/Radxa ship **panthor + PanVK** (Mesa), the GPU
+   gains a real DRM render node + DMABuf, and the gst-wayland-display path "just works"
+   (that was the original Phase-0 assumption before we found it's the proprietary blob).
+- **rootless-Docker device note:** pass `--device /dev/mali0` (world-rw) + the `/dev/dri`
+  nodes (need the udev `0666` rule); the host user is in `render`(105)/`video`(44).
 
 **The ARM webrtc image must be Debian-12-based, NOT Ubuntu-24.04** like the x86 webrtc
 image. Rationale (resolves the blockers that made webrtc "x86-only"):
